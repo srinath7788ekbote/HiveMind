@@ -16,6 +16,10 @@ logger = logging.getLogger(__name__)
 
 DIMENSION = 384  # all-MiniLM-L6-v2 output dimension
 
+# Stamp written into chunk metadata so delta-embedding can verify that
+# copied embeddings were produced by the same model.
+EMBEDDING_MODEL_NAME = "onnx-all-MiniLM-L6-v2"
+
 _default_ef = None
 
 

@@ -12,6 +12,13 @@ BM25 search continues working from the JSON files during population --
 no downtime.  Once ChromaDB collections are populated, query_memory.py
 automatically uses them as the primary search path.
 
+Branch-delta embedding (default behavior): for each repo, the resolved
+default-branch collection is fully embedded first.  Every other branch
+collection then matches its chunks by content hash against the default
+collection and copies embeddings for identical chunks instead of
+re-embedding them -- only genuinely new/changed chunks go through the
+embedding model.  Use --no-delta to force full embedding everywhere.
+
 Usage:
     python scripts/populate_chromadb.py                     # all clients
     python scripts/populate_chromadb.py --client dfin        # one client
@@ -19,10 +26,13 @@ Usage:
     python scripts/populate_chromadb.py --client dfin --verify
     python scripts/populate_chromadb.py --dry-run            # estimate only
     python scripts/populate_chromadb.py --batch-size 200 --sleep 10
+    python scripts/populate_chromadb.py --no-delta           # full embedding
 """
 
 import argparse
+import hashlib
 import json
+import os
 import signal
 import sys
 import time
@@ -35,9 +45,13 @@ BATCH_SIZE = 500               # chunks per ChromaDB upsert batch
 SLEEP_BETWEEN_BATCHES = 5      # seconds to sleep between batches
 MAX_MEMORY_PERCENT = 80        # pause if RAM exceeds this %
 MEMORY_PAUSE_SECS = 30         # how long to pause when RAM is high
+HASH_PAGE_SIZE = 2000          # source chunks per page when building hash map
+DEFAULT_EMBED_BATCH_SECS = 2.0  # fallback per-batch embed time for estimates
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+from ingest.fast_embed import EMBEDDING_MODEL_NAME  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Client discovery (shared pattern)
@@ -178,6 +192,340 @@ def _is_db_locked(vectors_dir: Path) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Concurrency guard -- per-client lockfile
+# ---------------------------------------------------------------------------
+
+
+def _lock_path(client: str, project_root: Path | None = None) -> Path:
+    root = project_root or PROJECT_ROOT
+    return root / "memory" / client / "populate_chromadb.lock"
+
+
+def _acquire_lock(client: str, project_root: Path | None = None) -> bool:
+    """Acquire the per-client populate lock. Returns False if held by a live process.
+
+    The lockfile contains the owning PID.  A lockfile whose PID no longer
+    exists is considered stale and is taken over.
+    """
+    lock = _lock_path(client, project_root)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    pid = os.getpid()
+    try:
+        fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(pid).encode())
+        os.close(fd)
+        return True
+    except FileExistsError:
+        existing = None
+        try:
+            existing = int(lock.read_text(encoding="utf-8").strip())
+        except (ValueError, OSError):
+            pass
+        if existing is not None and existing != pid:
+            import psutil
+            if psutil.pid_exists(existing):
+                return False
+        # Stale (dead PID or unreadable) -- take over
+        try:
+            lock.write_text(str(pid), encoding="utf-8")
+            return True
+        except OSError:
+            return False
+
+
+def _release_lock(client: str, project_root: Path | None = None) -> None:
+    """Release the per-client populate lock if owned by this process."""
+    lock = _lock_path(client, project_root)
+    try:
+        if lock.exists() and lock.read_text(encoding="utf-8").strip() == str(os.getpid()):
+            lock.unlink()
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Branch-delta embedding helpers
+# ---------------------------------------------------------------------------
+
+
+def _chunk_content_hash(text: str) -> str:
+    """SHA256 over chunk text only -- the content-only match key for delta copies."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _stamped_metadata(chunk: dict, content_hash: str | None = None) -> dict:
+    """Return chunk metadata with content_hash and embedding_model stamps added."""
+    meta = dict(chunk.get("metadata") or {})
+    meta["content_hash"] = content_hash or _chunk_content_hash(chunk["text"])
+    meta["embedding_model"] = EMBEDDING_MODEL_NAME
+    return meta
+
+
+def _build_collection_info(client: str, project_root: Path | None = None) -> dict[str, dict]:
+    """Map '{repo}_{branch}' collection names to repo/branch/default-branch info.
+
+    Uses sync.config_loader so per-repo default_branch overrides are honored
+    (no hardcoded 'main').  Returns {} if the client config cannot be loaded.
+    """
+    root = project_root or PROJECT_ROOT
+    try:
+        from sync.config_loader import load_client_config, resolve_default_branch
+        config = load_client_config(client, root)
+    except Exception:
+        return {}
+
+    global_default = config.get("default_branch", "main")
+    info: dict[str, dict] = {}
+    for repo in config.get("repos", []):
+        repo_name = repo.get("name", "")
+        if not repo_name:
+            continue
+        branches = repo.get("branches") or []
+        default = resolve_default_branch(repo, global_default)
+        for branch in branches:
+            info[f"{repo_name}_{branch}"] = {
+                "repo": repo_name,
+                "branch": branch,
+                "is_default": branch == default,
+                "default_collection": f"{repo_name}_{default}",
+            }
+    return info
+
+
+def _order_default_first(
+    json_files: list[tuple[str, list[dict]]],
+    col_info: dict[str, dict],
+) -> list[tuple[str, list[dict]]]:
+    """Order collections so every repo's default-branch collection comes first.
+
+    Default collections must be populated before other branches can copy
+    embeddings from them.  Collections not found in col_info sort last.
+    """
+    def sort_key(pair: tuple[str, list[dict]]):
+        name, _ = pair
+        meta = col_info.get(name)
+        is_default = bool(meta and meta["is_default"])
+        return (0 if is_default else 1, name)
+
+    return sorted(json_files, key=sort_key)
+
+
+def _get_collection_model_stamp(collection) -> str | None:
+    """Return the embedding_model stamp from the collection's metadata, if any."""
+    try:
+        sample = collection.get(limit=1, include=["metadatas"])
+        metas = sample.get("metadatas") or []
+        if metas and metas[0]:
+            return metas[0].get("embedding_model")
+    except Exception:
+        pass
+    return None
+
+
+def _build_hash_id_map(collection, page_size: int = HASH_PAGE_SIZE) -> dict[str, str]:
+    """Build {content_hash: chunk_id} from a source collection's metadata.
+
+    Streams metadata in pages so large collections (30k+ chunks) never
+    require loading all records -- and never touches embeddings here.
+    """
+    hash_map: dict[str, str] = {}
+    offset = 0
+    while True:
+        page = collection.get(limit=page_size, offset=offset, include=["metadatas"])
+        ids = page.get("ids") or []
+        if len(ids) == 0:
+            break
+        metas = page.get("metadatas") or []
+        for cid, meta in zip(ids, metas):
+            h = (meta or {}).get("content_hash")
+            if h and h not in hash_map:
+                hash_map[h] = cid
+        if len(ids) < page_size:
+            break
+        offset += len(ids)
+    return hash_map
+
+
+def _copy_embeddings(
+    source_col,
+    target_col,
+    hits: list[tuple[dict, str, str]],
+    batch_size: int,
+    max_mem_pct: float,
+) -> tuple[int, list[dict]]:
+    """Copy embeddings from source to target for hit chunks, batched.
+
+    hits is a list of (chunk, content_hash, source_id).  Embeddings are
+    fetched from the source in batches via collection.get(include=
+    ["embeddings"]) -- never all at once.  Returns (copied_count,
+    leftover_chunks) where leftovers are hits whose source id vanished
+    and must be embedded instead.
+    """
+    copied = 0
+    leftover: list[dict] = []
+    num_batches = (len(hits) + batch_size - 1) // batch_size
+
+    for batch_idx in range(num_batches):
+        if _shutdown_requested:
+            break
+        batch = hits[batch_idx * batch_size:(batch_idx + 1) * batch_size]
+
+        _wait_for_memory(max_mem_pct, MEMORY_PAUSE_SECS)
+
+        source_ids = list({sid for _, _, sid in batch})
+        result = source_col.get(ids=source_ids, include=["embeddings"])
+        result_ids = result.get("ids") or []
+        result_embs = result.get("embeddings")
+        if result_embs is None:
+            result_embs = []
+
+        emb_by_id = {}
+        for rid, emb in zip(result_ids, result_embs):
+            emb_by_id[rid] = emb.tolist() if hasattr(emb, "tolist") else list(emb)
+
+        ids, documents, metadatas, embeddings = [], [], [], []
+        for chunk, content_hash, sid in batch:
+            emb = emb_by_id.get(sid)
+            if emb is None:
+                leftover.append(chunk)
+                continue
+            ids.append(chunk["id"])
+            documents.append(chunk["text"])
+            metadatas.append(_stamped_metadata(chunk, content_hash))
+            embeddings.append(emb)
+
+        if ids:
+            target_col.upsert(
+                ids=ids,
+                documents=documents,
+                metadatas=metadatas,
+                embeddings=embeddings,
+            )
+            copied += len(ids)
+
+        print(f"    Copy batch {batch_idx + 1}/{num_batches}: "
+              f"{copied:,} embeddings copied so far")
+
+    return copied, leftover
+
+
+def _embed_chunk_batches(
+    collection,
+    chunks: list[dict],
+    batch_size: int,
+    sleep_secs: int,
+    max_mem_pct: float,
+) -> tuple[int, list[float]]:
+    """Embed chunks through ChromaDB's embedding function, batched + rate limited.
+
+    Returns (embedded_count, per_batch_elapsed_times).
+    """
+    embedded = 0
+    batch_times: list[float] = []
+    chunk_count = len(chunks)
+    num_batches = (chunk_count + batch_size - 1) // batch_size
+
+    for batch_idx in range(num_batches):
+        if _shutdown_requested:
+            break
+
+        start_i = batch_idx * batch_size
+        end_i = min(start_i + batch_size, chunk_count)
+        batch = chunks[start_i:end_i]
+
+        # --- Memory check before each batch ---
+        _wait_for_memory(max_mem_pct, MEMORY_PAUSE_SECS)
+
+        batch_start = time.time()
+
+        # Let ChromaDB embed via the ONNX function (same as query time)
+        collection.upsert(
+            ids=[c["id"] for c in batch],
+            documents=[c["text"] for c in batch],
+            metadatas=[_stamped_metadata(c) for c in batch],
+        )
+
+        batch_elapsed = time.time() - batch_start
+        batch_times.append(batch_elapsed)
+        print(f"    Batch {batch_idx + 1}/{num_batches}: "
+              f"chunks {start_i + 1}-{end_i} embedded ({batch_elapsed:.1f}s)")
+
+        embedded += len(batch)
+
+        # --- Rate limit sleep (skip after last batch of collection) ---
+        if batch_idx < num_batches - 1 and not _shutdown_requested:
+            time.sleep(sleep_secs)
+
+    return embedded, batch_times
+
+
+def _populate_collection_delta(
+    db,
+    collection,
+    chunks: list[dict],
+    source_name: str,
+    batch_size: int,
+    sleep_secs: int,
+    max_mem_pct: float,
+) -> dict | None:
+    """Populate a non-default branch collection by copying embeddings from source.
+
+    Returns a stats dict, or None when delta cannot be used (missing/empty
+    source, model stamp mismatch) -- the caller then falls back to full
+    embedding.
+    """
+    try:
+        source = db.get_collection(source_name)
+    except Exception:
+        print(f"    Delta: source collection '{source_name}' not found -- full embedding")
+        return None
+
+    if source.count() == 0:
+        print(f"    Delta: source collection '{source_name}' is empty -- full embedding")
+        return None
+
+    stamp = _get_collection_model_stamp(source)
+    if stamp != EMBEDDING_MODEL_NAME:
+        print(f"    WARNING: embedding model stamp mismatch on '{source_name}' "
+              f"(source={stamp!r}, current={EMBEDDING_MODEL_NAME!r}) "
+              f"-- falling back to full embedding")
+        return None
+
+    hash_map = _build_hash_id_map(source)
+    if not hash_map:
+        print(f"    Delta: no content hashes in '{source_name}' -- full embedding")
+        return None
+
+    hits: list[tuple[dict, str, str]] = []
+    misses: list[dict] = []
+    for chunk in chunks:
+        content_hash = _chunk_content_hash(chunk["text"])
+        source_id = hash_map.get(content_hash)
+        if source_id:
+            hits.append((chunk, content_hash, source_id))
+        else:
+            misses.append(chunk)
+    del hash_map
+
+    print(f"    Delta vs '{source_name}': {len(hits):,} hash hits, "
+          f"{len(misses):,} misses to embed")
+
+    copied, leftover = _copy_embeddings(source, collection, hits, batch_size, max_mem_pct)
+    misses.extend(leftover)
+
+    embedded, batch_times = _embed_chunk_batches(
+        collection, misses, batch_size, sleep_secs, max_mem_pct,
+    )
+
+    return {
+        "copied": copied,
+        "embedded": embedded,
+        "batch_times": batch_times,
+        "source": source_name,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Verify mode -- single client
 # ---------------------------------------------------------------------------
 
@@ -261,6 +609,7 @@ def populate(
     sleep_secs: int,
     max_mem_pct: float,
     dry_run: bool = False,
+    delta: bool = True,
     project_root: Path | None = None,
 ) -> dict:
     """Load JSON vector files into ChromaDB with rate limiting. Returns summary dict."""
@@ -270,6 +619,32 @@ def populate(
         print(f"  No vectors directory found at {vectors_dir}")
         return {"client": client, "total_embedded": 0, "collections_done": 0}
 
+    # Concurrency guard: one populate run per client at a time
+    if not _acquire_lock(client, root):
+        print(f"  [!] {client} -- another populate_chromadb.py run holds the lock "
+              f"({_lock_path(client, root)}), skipping")
+        return {"client": client, "total_embedded": 0, "collections_done": 0, "skipped_lock": True}
+
+    try:
+        return _populate_locked(
+            client, vectors_dir, batch_size, sleep_secs, max_mem_pct,
+            dry_run, delta, root,
+        )
+    finally:
+        _release_lock(client, root)
+
+
+def _populate_locked(
+    client: str,
+    vectors_dir: Path,
+    batch_size: int,
+    sleep_secs: int,
+    max_mem_pct: float,
+    dry_run: bool,
+    delta: bool,
+    root: Path,
+) -> dict:
+    """populate() body, executed while holding the per-client lockfile."""
     # Check for DB lock before starting
     if _is_db_locked(vectors_dir):
         print(f"  [!] {client} -- ChromaDB locked by another process, skipping")
@@ -281,11 +656,18 @@ def populate(
         print("  No JSON vector files found.")
         return {"client": client, "total_embedded": 0, "collections_done": 0}
 
+    # Resolve repo/branch/default-branch info and order default collections
+    # first so other branches can copy embeddings from them.
+    col_info = _build_collection_info(client, root)
+    json_files = _order_default_first(json_files, col_info)
+
     total_chunks = sum(len(chunks) for _, chunks in json_files)
     est = _estimate_time(total_chunks, batch_size, sleep_secs)
 
     print(f"\n  Total chunks: {total_chunks:,}")
     print(f"  Estimated time: {est} (batch size {batch_size}, {sleep_secs}s sleep)")
+    if delta:
+        print(f"  Branch-delta embedding: ON (use --no-delta to disable)")
     print(f"  Tip: Run overnight. BM25 search continues working during population.\n")
 
     if dry_run:
@@ -299,8 +681,10 @@ def populate(
 
     overall_start = time.time()
     total_embedded = 0
+    total_copied = 0
     collections_done = 0
     collections_skipped = 0
+    all_embed_batch_times: list[float] = []
 
     for col_name, chunks in json_files:
         if _shutdown_requested:
@@ -329,45 +713,46 @@ def populate(
             embedding_function=ef,
         )
 
-        num_batches = (chunk_count + batch_size - 1) // batch_size
-
-        for batch_idx in range(num_batches):
-            if _shutdown_requested:
-                break
-
-            start_i = batch_idx * batch_size
-            end_i = min(start_i + batch_size, chunk_count)
-            batch = chunks[start_i:end_i]
-
-            # --- Memory check before each batch ---
-            _wait_for_memory(max_mem_pct, MEMORY_PAUSE_SECS)
-
-            batch_start = time.time()
-
-            ids = [c["id"] for c in batch]
-            documents = [c["text"] for c in batch]
-            metadatas = [c["metadata"] for c in batch]
-
-            # Let ChromaDB embed via the ONNX function (same as query time)
-            collection.upsert(
-                ids=ids,
-                documents=documents,
-                metadatas=metadatas,
+        # --- Delta path: non-default branches copy embeddings from the
+        #     repo's default-branch collection where content hashes match ---
+        info = col_info.get(col_name)
+        delta_stats = None
+        if delta and info and not info["is_default"] and info["default_collection"] != col_name:
+            delta_stats = _populate_collection_delta(
+                db, collection, chunks, info["default_collection"],
+                batch_size, sleep_secs, max_mem_pct,
             )
 
-            batch_elapsed = time.time() - batch_start
-            print(f"    Batch {batch_idx + 1}/{num_batches}: "
-                  f"chunks {start_i + 1}-{end_i} embedded ({batch_elapsed:.1f}s)")
+        if delta_stats is None:
+            embedded, batch_times = _embed_chunk_batches(
+                collection, chunks, batch_size, sleep_secs, max_mem_pct,
+            )
+            copied = 0
+        else:
+            copied = delta_stats["copied"]
+            embedded = delta_stats["embedded"]
+            batch_times = delta_stats["batch_times"]
 
-            total_embedded += len(batch)
-
-            # --- Rate limit sleep (skip after last batch of collection) ---
-            if batch_idx < num_batches - 1 and not _shutdown_requested:
-                time.sleep(sleep_secs)
+        all_embed_batch_times.extend(batch_times)
+        total_embedded += embedded
+        total_copied += copied
 
         col_elapsed = time.time() - col_start
         collections_done += 1
-        print(f"  Collection complete: {col_name} ({col_elapsed:.1f}s)\n")
+
+        if copied:
+            avg_batch = (
+                sum(all_embed_batch_times) / len(all_embed_batch_times)
+                if all_embed_batch_times else DEFAULT_EMBED_BATCH_SECS
+            )
+            saved_secs = ((copied + batch_size - 1) // batch_size) * (avg_batch + sleep_secs)
+            saved_m, saved_s = divmod(int(saved_secs), 60)
+            print(f"  Collection complete: {col_name} -- copied {copied:,} chunks "
+                  f"from {delta_stats['source']}, embedded {embedded:,} new chunks, "
+                  f"{copied + embedded:,} total, saved ~{saved_m}m {saved_s}s "
+                  f"({col_elapsed:.1f}s)\n")
+        else:
+            print(f"  Collection complete: {col_name} ({col_elapsed:.1f}s)\n")
 
     # --- Summary ---
     overall_elapsed = time.time() - overall_start
@@ -377,6 +762,7 @@ def populate(
     return {
         "client": client,
         "total_embedded": total_embedded,
+        "total_copied": total_copied,
         "collections_done": collections_done,
         "collections_skipped": collections_skipped,
         "elapsed": overall_elapsed,
@@ -423,6 +809,7 @@ def run_all_populate(
     sleep_secs: int,
     max_mem_pct: float,
     dry_run: bool = False,
+    delta: bool = True,
     project_root: Path | None = None,
 ):
     """Populate ChromaDB for all given clients."""
@@ -447,6 +834,7 @@ def run_all_populate(
             sleep_secs=sleep_secs,
             max_mem_pct=max_mem_pct,
             dry_run=dry_run,
+            delta=delta,
             project_root=project_root,
         )
         summaries.append(summary)
@@ -463,11 +851,14 @@ def run_all_populate(
             print("POPULATION COMPLETE -- ALL CLIENTS")
         print("=" * 60)
         total_embedded = sum(s["total_embedded"] for s in summaries)
+        total_copied = sum(s.get("total_copied", 0) for s in summaries)
         total_cols = sum(s["collections_done"] for s in summaries)
         for s in summaries:
-            print(f"  {s['client']:<12} {s['total_embedded']:,} chunks, "
+            print(f"  {s['client']:<12} {s['total_embedded']:,} chunks embedded, "
+                  f"{s.get('total_copied', 0):,} copied, "
                   f"{s['collections_done']} collections")
-        print(f"  {'Total':<12} {total_embedded:,} chunks, {total_cols} collections, "
+        print(f"  {'Total':<12} {total_embedded:,} embedded, {total_copied:,} copied, "
+              f"{total_cols} collections, "
               f"{int(hours)}h {int(minutes)}m {int(secs)}s")
         print("=" * 60)
     elif summaries:
@@ -481,6 +872,7 @@ def run_all_populate(
             print(f"  Collections processed: {s['collections_done']}")
             print(f"  Collections skipped (already done): {s.get('collections_skipped', 0)}")
             print(f"  Total chunks embedded: {s['total_embedded']:,}")
+            print(f"  Total chunks copied (delta): {s.get('total_copied', 0):,}")
             print(f"  Total time: {s.get('elapsed_str', 'n/a')}")
             print("=" * 60)
 
@@ -506,6 +898,8 @@ def main():
                         help="Check collection status without embedding")
     parser.add_argument("--dry-run", action="store_true",
                         help="Show estimated time and exit without embedding")
+    parser.add_argument("--no-delta", action="store_true",
+                        help="Disable branch-delta embedding copy; fully embed every collection")
 
     args = parser.parse_args()
 
@@ -528,6 +922,7 @@ def main():
             sleep_secs=args.sleep,
             max_mem_pct=args.max_memory,
             dry_run=args.dry_run,
+            delta=not args.no_delta,
             project_root=PROJECT_ROOT,
         )
 

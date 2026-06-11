@@ -1,0 +1,445 @@
+"""Tests for branch-delta embedding in scripts/populate_chromadb.py.
+
+ChromaDB is fully mocked -- no real embedding model is loaded.
+"""
+
+import hashlib
+import sys
+import time
+import types
+from pathlib import Path
+
+import pytest
+
+from scripts.populate_chromadb import (
+    _acquire_lock,
+    _build_collection_info,
+    _build_hash_id_map,
+    _chunk_content_hash,
+    _lock_path,
+    _order_default_first,
+    _release_lock,
+    populate,
+)
+from ingest.fast_embed import EMBEDDING_MODEL_NAME
+
+
+# ---------------------------------------------------------------------------
+# Fake ChromaDB
+# ---------------------------------------------------------------------------
+
+
+def _fake_embedding(text: str) -> list[float]:
+    """Deterministic pseudo-embedding derived from the text."""
+    h = int(hashlib.sha256(text.encode("utf-8")).hexdigest()[:8], 16)
+    return [float(h % 1000), float(h % 97)]
+
+
+class FakeCollection:
+    def __init__(self, name):
+        self.name = name
+        self.store = {}  # id -> {"document", "metadata", "embedding", "inferred"}
+        self.upsert_calls = []
+
+    def count(self):
+        return len(self.store)
+
+    def upsert(self, ids, documents=None, metadatas=None, embeddings=None):
+        self.upsert_calls.append({"ids": list(ids), "embeddings": embeddings})
+        for i, cid in enumerate(ids):
+            if embeddings is not None:
+                emb = embeddings[i]
+                inferred = False
+            else:
+                # Simulate the embedding function running model inference
+                emb = _fake_embedding(documents[i])
+                inferred = True
+            self.store[cid] = {
+                "document": documents[i],
+                "metadata": metadatas[i],
+                "embedding": emb,
+                "inferred": inferred,
+            }
+
+    def get(self, ids=None, limit=None, offset=0, include=None):
+        include = include or []
+        if ids is not None:
+            keys = [k for k in ids if k in self.store]
+        else:
+            all_keys = list(self.store.keys())
+            keys = all_keys[offset:offset + limit] if limit else all_keys[offset:]
+        out = {"ids": keys}
+        if "metadatas" in include:
+            out["metadatas"] = [self.store[k]["metadata"] for k in keys]
+        if "embeddings" in include:
+            out["embeddings"] = [self.store[k]["embedding"] for k in keys]
+        if "documents" in include:
+            out["documents"] = [self.store[k]["document"] for k in keys]
+        return out
+
+
+class FakeDB:
+    def __init__(self):
+        self.collections = {}
+
+    def get_collection(self, name):
+        if name not in self.collections:
+            raise ValueError(f"Collection {name} does not exist")
+        return self.collections[name]
+
+    def get_or_create_collection(self, name, metadata=None, embedding_function=None):
+        return self.collections.setdefault(name, FakeCollection(name))
+
+    def list_collections(self):
+        return list(self.collections.values())
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+REPOS_YAML = """\
+client_name: testclient
+shared_branches:
+  - main
+  - release_1
+repos:
+  - name: repoA
+    path: "C:\\\\fake\\\\repoA"
+    default_branch: main
+default_branch: main
+"""
+
+
+def _chunk(cid, text, repo, branch, idx=0):
+    return {
+        "id": cid,
+        "text": text,
+        "metadata": {
+            "file_path": f"{repo}/file_{idx}.yaml",
+            "repo": repo,
+            "branch": branch,
+            "chunk_index": idx,
+        },
+    }
+
+
+def _write_chunks(vectors_dir: Path, collection_name: str, chunks: list[dict]):
+    import json
+    vectors_dir.mkdir(parents=True, exist_ok=True)
+    (vectors_dir / f"{collection_name}.json").write_text(
+        json.dumps(chunks), encoding="utf-8"
+    )
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    """Temp project tree with a testclient config, fake chromadb, no sleeps."""
+    client_dir = tmp_path / "clients" / "testclient"
+    client_dir.mkdir(parents=True)
+    (client_dir / "repos.yaml").write_text(REPOS_YAML, encoding="utf-8")
+    vectors_dir = tmp_path / "memory" / "testclient" / "vectors"
+    vectors_dir.mkdir(parents=True)
+
+    fake_db = FakeDB()
+    fake_chromadb = types.ModuleType("chromadb")
+    fake_chromadb.PersistentClient = lambda path: fake_db
+    monkeypatch.setitem(sys.modules, "chromadb", fake_chromadb)
+
+    import ingest.fast_embed as fast_embed
+    monkeypatch.setattr(fast_embed, "get_chromadb_ef", lambda: None)
+
+    import scripts.populate_chromadb as pc
+    monkeypatch.setattr(pc, "_get_memory_percent", lambda: 10.0)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+
+    return {"root": tmp_path, "db": fake_db, "vectors": vectors_dir}
+
+
+def _run_populate(project, **kwargs):
+    defaults = dict(
+        client="testclient",
+        batch_size=2,
+        sleep_secs=0,
+        max_mem_pct=100.0,
+        project_root=project["root"],
+    )
+    defaults.update(kwargs)
+    return populate(**defaults)
+
+
+# ---------------------------------------------------------------------------
+# 1. Collection info + ordering (resolve_default_branch integration)
+# ---------------------------------------------------------------------------
+
+
+class TestCollectionInfoAndOrdering:
+
+    def test_per_repo_default_branch_honored(self, tmp_path):
+        """A repo with default_branch develop maps its branches to settings_develop."""
+        client_dir = tmp_path / "clients" / "c1"
+        client_dir.mkdir(parents=True)
+        (client_dir / "repos.yaml").write_text(
+            "client_name: c1\n"
+            "shared_branches:\n"
+            "  - main\n"
+            "  - release_1\n"
+            "repos:\n"
+            "  - name: settings\n"
+            "    default_branch: develop\n"
+            "default_branch: main\n",
+            encoding="utf-8",
+        )
+        info = _build_collection_info("c1", tmp_path)
+        assert info["settings_develop"]["is_default"] is True
+        assert info["settings_release_1"]["is_default"] is False
+        assert info["settings_release_1"]["default_collection"] == "settings_develop"
+
+    def test_default_collection_ordered_first(self, tmp_path):
+        """Default-branch collection sorts first even when alphabetically later."""
+        client_dir = tmp_path / "clients" / "c2"
+        client_dir.mkdir(parents=True)
+        (client_dir / "repos.yaml").write_text(
+            "client_name: c2\n"
+            "repos:\n"
+            "  - name: repoA\n"
+            "    default_branch: main\n"
+            "    branches:\n"
+            "      - main\n"
+            "      - aaa\n"
+            "default_branch: main\n",
+            encoding="utf-8",
+        )
+        info = _build_collection_info("c2", tmp_path)
+        ordered = _order_default_first(
+            [("repoA_aaa", []), ("repoA_main", [])], info
+        )
+        assert [name for name, _ in ordered] == ["repoA_main", "repoA_aaa"]
+
+    def test_unknown_collections_sort_last(self):
+        ordered = _order_default_first(
+            [("zzz_unknown", []), ("repoA_main", [])],
+            {"repoA_main": {"is_default": True, "default_collection": "repoA_main",
+                            "repo": "repoA", "branch": "main"}},
+        )
+        assert ordered[0][0] == "repoA_main"
+
+    def test_missing_config_returns_empty(self, tmp_path):
+        assert _build_collection_info("nope", tmp_path) == {}
+
+
+# ---------------------------------------------------------------------------
+# 2. Content hashing + hash map
+# ---------------------------------------------------------------------------
+
+
+class TestHashing:
+
+    def test_content_hash_is_sha256_of_text(self):
+        assert _chunk_content_hash("hello") == hashlib.sha256(b"hello").hexdigest()
+
+    def test_hash_map_streams_pages_and_first_wins(self):
+        col = FakeCollection("src")
+        for i in range(5):
+            h = "dup" if i < 2 else f"h{i}"
+            col.store[f"id{i}"] = {
+                "document": f"t{i}", "metadata": {"content_hash": h},
+                "embedding": [0.0], "inferred": False,
+            }
+        hash_map = _build_hash_id_map(col, page_size=2)
+        assert hash_map["dup"] == "id0"
+        assert set(hash_map) == {"dup", "h2", "h3", "h4"}
+
+    def test_hash_map_skips_chunks_without_hash(self):
+        col = FakeCollection("src")
+        col.store["a"] = {"document": "x", "metadata": {}, "embedding": [0.0],
+                          "inferred": False}
+        assert _build_hash_id_map(col, page_size=2) == {}
+
+
+# ---------------------------------------------------------------------------
+# 3. Delta populate: hits copy, misses embed
+# ---------------------------------------------------------------------------
+
+
+class TestDeltaPopulate:
+
+    def _seed_jsons(self, project):
+        _write_chunks(project["vectors"], "repoA_main", [
+            _chunk("m1", "alpha content", "repoA", "main", 0),
+            _chunk("m2", "beta content", "repoA", "main", 1),
+            _chunk("m3", "gamma content", "repoA", "main", 2),
+        ])
+        _write_chunks(project["vectors"], "repoA_release_1", [
+            _chunk("r1", "alpha content", "repoA", "release_1", 0),
+            _chunk("r2", "beta content", "repoA", "release_1", 1),
+            _chunk("r3", "NEW release-only content", "repoA", "release_1", 2),
+        ])
+
+    def test_hits_copy_embeddings_misses_embed(self, project):
+        self._seed_jsons(project)
+        summary = _run_populate(project)
+
+        assert summary["total_copied"] == 2
+        # 3 from main (full) + 1 release miss
+        assert summary["total_embedded"] == 4
+
+        release = project["db"].collections["repoA_release_1"]
+        main = project["db"].collections["repoA_main"]
+
+        # Hits: embedding copied verbatim from source, no model inference
+        assert release.store["r1"]["inferred"] is False
+        assert release.store["r1"]["embedding"] == main.store["m1"]["embedding"]
+        assert release.store["r2"]["embedding"] == main.store["m2"]["embedding"]
+        # Miss: went through the (fake) embedding function
+        assert release.store["r3"]["inferred"] is True
+
+    def test_metadata_stamped_on_both_paths(self, project):
+        self._seed_jsons(project)
+        _run_populate(project)
+
+        for col_name in ("repoA_main", "repoA_release_1"):
+            for rec in project["db"].collections[col_name].store.values():
+                meta = rec["metadata"]
+                assert meta["content_hash"] == hashlib.sha256(
+                    rec["document"].encode("utf-8")).hexdigest()
+                assert meta["embedding_model"] == EMBEDDING_MODEL_NAME
+
+    def test_model_stamp_mismatch_falls_back_to_full_embed(self, project, capsys):
+        self._seed_jsons(project)
+        # Pre-populate the source collection with an OLD model stamp
+        main = project["db"].get_or_create_collection("repoA_main")
+        for cid, text in (("m1", "alpha content"), ("m2", "beta content"),
+                          ("m3", "gamma content")):
+            main.store[cid] = {
+                "document": text,
+                "metadata": {"content_hash": _chunk_content_hash(text),
+                             "embedding_model": "old-model-v0"},
+                "embedding": _fake_embedding(text),
+                "inferred": True,
+            }
+
+        summary = _run_populate(project)
+        out = capsys.readouterr().out
+
+        assert "model stamp mismatch" in out
+        assert summary["total_copied"] == 0
+        release = project["db"].collections["repoA_release_1"]
+        assert all(rec["inferred"] for rec in release.store.values())
+
+    def test_no_delta_flag_forces_full_embedding(self, project):
+        self._seed_jsons(project)
+        summary = _run_populate(project, delta=False)
+
+        assert summary["total_copied"] == 0
+        assert summary["total_embedded"] == 6
+        release = project["db"].collections["repoA_release_1"]
+        assert all(rec["inferred"] for rec in release.store.values())
+
+    def test_missing_source_collection_falls_back(self, project, capsys):
+        # Only the release JSON exists -- no main collection to copy from
+        _write_chunks(project["vectors"], "repoA_release_1", [
+            _chunk("r1", "alpha content", "repoA", "release_1", 0),
+        ])
+        summary = _run_populate(project)
+        out = capsys.readouterr().out
+
+        assert "not found -- full embedding" in out
+        assert summary["total_copied"] == 0
+        assert summary["total_embedded"] == 1
+
+    def test_idempotent_rerun_skips_populated_collections(self, project):
+        self._seed_jsons(project)
+        _run_populate(project)
+        sizes = {n: c.count() for n, c in project["db"].collections.items()}
+
+        summary2 = _run_populate(project)
+
+        assert summary2["collections_skipped"] == 2
+        assert summary2["total_copied"] == 0
+        assert {n: c.count() for n, c in project["db"].collections.items()} == sizes
+
+    def test_default_branch_processed_before_release(self, project):
+        """Delta hits on release prove the default collection was built first,
+        even though JSON files load in alphabetical order."""
+        # 'aaa' sorts before 'main' alphabetically
+        client_dir = project["root"] / "clients" / "testclient"
+        (client_dir / "repos.yaml").write_text(
+            "client_name: testclient\n"
+            "repos:\n"
+            "  - name: repoA\n"
+            "    default_branch: main\n"
+            "    branches:\n"
+            "      - main\n"
+            "      - aaa\n"
+            "default_branch: main\n",
+            encoding="utf-8",
+        )
+        _write_chunks(project["vectors"], "repoA_aaa", [
+            _chunk("a1", "shared content", "repoA", "aaa", 0),
+        ])
+        _write_chunks(project["vectors"], "repoA_main", [
+            _chunk("m1", "shared content", "repoA", "main", 0),
+        ])
+        summary = _run_populate(project)
+        assert summary["total_copied"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 4. Lockfile behavior
+# ---------------------------------------------------------------------------
+
+
+class TestLockfile:
+
+    def test_acquire_and_release(self, tmp_path):
+        assert _acquire_lock("c1", tmp_path) is True
+        lock = _lock_path("c1", tmp_path)
+        assert lock.exists()
+        _release_lock("c1", tmp_path)
+        assert not lock.exists()
+
+    def test_held_lock_blocks(self, tmp_path, monkeypatch):
+        lock = _lock_path("c1", tmp_path)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("999999", encoding="utf-8")
+        monkeypatch.setattr("psutil.pid_exists", lambda pid: True)
+        assert _acquire_lock("c1", tmp_path) is False
+
+    def test_stale_lock_taken_over(self, tmp_path, monkeypatch):
+        import os
+        lock = _lock_path("c1", tmp_path)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("999999", encoding="utf-8")
+        monkeypatch.setattr("psutil.pid_exists", lambda pid: False)
+        assert _acquire_lock("c1", tmp_path) is True
+        assert lock.read_text(encoding="utf-8") == str(os.getpid())
+
+    def test_release_does_not_remove_foreign_lock(self, tmp_path):
+        lock = _lock_path("c1", tmp_path)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("999999", encoding="utf-8")
+        _release_lock("c1", tmp_path)
+        assert lock.exists()
+
+    def test_populate_skips_when_lock_held(self, project, monkeypatch, capsys):
+        _write_chunks(project["vectors"], "repoA_main", [
+            _chunk("m1", "alpha content", "repoA", "main", 0),
+        ])
+        lock = _lock_path("testclient", project["root"])
+        lock.write_text("999999", encoding="utf-8")
+        monkeypatch.setattr("psutil.pid_exists", lambda pid: True)
+
+        summary = _run_populate(project)
+
+        assert summary.get("skipped_lock") is True
+        assert summary["total_embedded"] == 0
+        assert "holds the lock" in capsys.readouterr().out
+
+    def test_populate_releases_lock_on_completion(self, project):
+        _write_chunks(project["vectors"], "repoA_main", [
+            _chunk("m1", "alpha content", "repoA", "main", 0),
+        ])
+        _run_populate(project)
+        assert not _lock_path("testclient", project["root"]).exists()

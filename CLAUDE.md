@@ -58,7 +58,7 @@ Do NOT run these without asking the user first:
 
 ```
 python ingest/crawl_repos.py          # Takes 2+ hours, re-indexes all repos
-python scripts/populate_chromadb.py   # Takes 2+ hours, rebuilds vector store
+python scripts/populate_chromadb.py   # Long-running, rebuilds vector store (branch-delta embedding is default; --no-delta forces full embed)
 git push                              # User must push manually
 git commit                            # User reviews changes first
 ```
