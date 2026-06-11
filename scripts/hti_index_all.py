@@ -1,18 +1,39 @@
 """
-HTI Index All Clients -- discovers all clients and runs HTI indexer for each.
+HTI Index All Clients -- discovers all clients and runs the HTI indexer
+for every client/branch combination, optionally in parallel.
+
+Branches are read from each client's repos.yaml (shared_branches and
+per-repo branch lists resolved via sync.config_loader).
 
 Usage:
-    python scripts/hti_index_all.py            # index all clients
-    python scripts/hti_index_all.py --verbose   # verbose output
-    python scripts/hti_index_all.py --force     # force re-index all files
+    python scripts/hti_index_all.py                # all clients, auto workers
+    python scripts/hti_index_all.py --workers 4     # 4 parallel workers
+    python scripts/hti_index_all.py --workers 1     # sequential
+    python scripts/hti_index_all.py --verbose       # verbose output
+    python scripts/hti_index_all.py --force         # force re-index all files
 """
 
+import argparse
 import subprocess
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+
+def _default_workers() -> int:
+    """Auto-detect worker count: leave 2 cores free, min 1, max 4."""
+    import os
+    cpus = os.cpu_count() or 4
+    return max(1, min(cpus - 2, 4))
+
+
+# Thread-safe print lock for parallel output
+_print_lock = threading.Lock()
 
 
 def discover_clients(project_root: Path | None = None) -> list[str]:
@@ -30,49 +51,153 @@ def discover_clients(project_root: Path | None = None) -> list[str]:
     )
 
 
-def main():
-    verbose = "--verbose" in sys.argv or "-v" in sys.argv
-    force = "--force" in sys.argv
-    clients = discover_clients(PROJECT_ROOT)
+def get_client_branches(client: str, project_root: Path | None = None) -> list[str]:
+    """Return sorted unique branches across all repos in the client's repos.yaml.
 
+    Branch lists are resolved via sync.config_loader (shared_branches and
+    per-repo default_branch honored).  Falls back to ['main'] when the
+    config is missing or defines no branches.
+    """
+    root = project_root or PROJECT_ROOT
+    try:
+        from sync.config_loader import load_client_config
+        config = load_client_config(client, root)
+    except Exception:
+        return ["main"]
+
+    branches: set[str] = set()
+    for repo in config.get("repos", []):
+        for branch in repo.get("branches") or []:
+            branches.add(branch)
+
+    return sorted(branches) if branches else ["main"]
+
+
+def _run_indexer(
+    python: str,
+    project_root: Path,
+    client: str,
+    branch: str,
+    verbose: bool,
+    force: bool,
+) -> tuple[str, str, int, str, str, float]:
+    """Run the HTI indexer subprocess for one client/branch.
+
+    Returns (client, branch, returncode, stdout, stderr, elapsed).
+    """
+    cmd = [
+        python, str(project_root / "hivemind_mcp" / "hti" / "indexer.py"),
+        "--client", client,
+        "--branch", branch,
+    ]
+    if verbose:
+        cmd.append("--verbose")
+    if force:
+        cmd.append("--force")
+
+    start = time.time()
+    try:
+        result = subprocess.run(
+            cmd, cwd=str(project_root), capture_output=True, text=True,
+        )
+        returncode = result.returncode
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+    except Exception as exc:
+        returncode = 1
+        stdout = ""
+        stderr = str(exc)
+    elapsed = time.time() - start
+    return (client, branch, returncode, stdout, stderr, elapsed)
+
+
+def _report_result(
+    client: str,
+    branch: str,
+    returncode: int,
+    stdout: str,
+    stderr: str,
+    elapsed: float,
+    verbose: bool,
+) -> bool:
+    """Print one client/branch result. Returns True on success."""
+    with _print_lock:
+        if returncode != 0:
+            print(f"  [X] {client}/{branch} -- failed (exit {returncode}, {elapsed:.1f}s)")
+            tail = (stderr or stdout).strip().splitlines()[-5:]
+            for line in tail:
+                print(f"      {line}")
+            return False
+        print(f"  [OK] {client}/{branch} -- indexed ({elapsed:.1f}s)")
+        if verbose and stdout.strip():
+            for line in stdout.strip().splitlines():
+                print(f"      {line}")
+        return True
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Run the HTI indexer for every client/branch combination."
+    )
+    parser.add_argument("--workers", type=int, default=_default_workers(),
+                        help="Parallel indexer subprocesses (default: auto, %(default)s)")
+    parser.add_argument("--verbose", "-v", action="store_true",
+                        help="Verbose output")
+    parser.add_argument("--force", action="store_true",
+                        help="Force re-index all files")
+    args = parser.parse_args()
+
+    clients = discover_clients(PROJECT_ROOT)
     if not clients:
         print("No clients found in clients/ directory.")
         print("Run: make add-client  (or create clients/<name>/repos.yaml)")
         sys.exit(0)
 
+    tasks = [
+        (client, branch)
+        for client in clients
+        for branch in get_client_branches(client, PROJECT_ROOT)
+    ]
+
     print("=" * 60)
     print("HIVEMIND -- HTI INDEX ALL CLIENTS")
     print("=" * 60)
-    print(f"Discovered clients: {', '.join(clients)}\n")
+    print(f"Discovered clients: {', '.join(clients)}")
+    print(f"Client/branch tasks: {len(tasks)}, workers: {args.workers}\n")
 
     python = sys.executable
     failed = []
+    overall_start = time.time()
 
-    for client in clients:
-        print(f"-- CLIENT: {client} " + "-" * (46 - len(client)))
-
-        cmd = [
-            python, str(PROJECT_ROOT / "hivemind_mcp" / "hti" / "indexer.py"),
-            "--client", client,
-        ]
-        if verbose:
-            cmd.append("--verbose")
-        if force:
-            cmd.append("--force")
-
-        result = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
-        if result.returncode != 0:
-            print(f"  [X] {client} -- HTI indexing failed (exit code {result.returncode})")
-            failed.append(client)
-        else:
-            print(f"  [OK] {client} -- HTI indexing complete\n")
-
-    print("=" * 60)
-    if failed:
-        print(f"HTI INDEX COMPLETE -- {len(failed)} client(s) had errors: {', '.join(failed)}")
+    if args.workers <= 1:
+        # Sequential path
+        for client, branch in tasks:
+            result = _run_indexer(python, PROJECT_ROOT, client, branch,
+                                  args.verbose, args.force)
+            if not _report_result(*result, verbose=args.verbose):
+                failed.append(f"{result[0]}/{result[1]}")
     else:
-        print(f"HTI INDEX COMPLETE -- all {len(clients)} client(s) indexed successfully")
+        with ThreadPoolExecutor(max_workers=args.workers) as executor:
+            futures = {
+                executor.submit(_run_indexer, python, PROJECT_ROOT, client,
+                                branch, args.verbose, args.force): (client, branch)
+                for client, branch in tasks
+            }
+            for future in as_completed(futures):
+                result = future.result()
+                if not _report_result(*result, verbose=args.verbose):
+                    failed.append(f"{result[0]}/{result[1]}")
+
+    elapsed = time.time() - overall_start
+    print("\n" + "=" * 60)
+    if failed:
+        print(f"HTI INDEX COMPLETE -- {len(failed)} task(s) had errors: "
+              f"{', '.join(failed)} ({elapsed:.1f}s)")
+    else:
+        print(f"HTI INDEX COMPLETE -- all {len(tasks)} client/branch task(s) "
+              f"indexed successfully ({elapsed:.1f}s)")
     print("=" * 60)
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":
