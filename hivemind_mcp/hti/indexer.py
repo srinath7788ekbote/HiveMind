@@ -46,16 +46,11 @@ def _load_repos(client: str, project_root: Path = None) -> list:
         config = yaml.safe_load(f)
 
     # Resolve shared_branches: repos without explicit branches inherit the shared list
+    from sync.config_loader import resolve_repo_branches
     shared = config.get("shared_branches")
-    if shared:
-        for repo in config.get("repos", []):
-            if not repo.get("branches"):
-                branches = list(shared)
-                # If repo specifies default_branch, replace 'main' with that value
-                repo_default = repo.get("default_branch")
-                if repo_default and "main" in branches:
-                    branches[branches.index("main")] = repo_default
-                repo["branches"] = branches
+    for repo in config.get("repos", []):
+        if not repo.get("branches"):
+            repo["branches"] = resolve_repo_branches(repo, shared)
 
     return config.get("repos", [])
 

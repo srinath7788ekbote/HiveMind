@@ -111,6 +111,7 @@ def _get_valid_collections(client: str, project_root: Path | None = None) -> set
     except ImportError:
         return None
 
+    from sync.config_loader import resolve_repo_branches
     shared = config.get("shared_branches")
     valid = set()
     for repo in config.get("repos", []):
@@ -118,12 +119,8 @@ def _get_valid_collections(client: str, project_root: Path | None = None) -> set
         if not repo_name:
             continue
         branches = repo.get("branches")
-        if not branches and shared:
-            branches = list(shared)
-            repo_default = repo.get("default_branch")
-            if repo_default and "main" in branches:
-                branches[branches.index("main")] = repo_default
-        branches = branches or ["main"]
+        if not branches:
+            branches = resolve_repo_branches(repo, shared)
         for branch in branches:
             valid.add(f"{repo_name}_{branch}")
     return valid if valid else None

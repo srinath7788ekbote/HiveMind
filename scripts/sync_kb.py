@@ -102,16 +102,11 @@ def _load_config(config_path: Path) -> dict:
         if current_repo:
             config["repos"].append(current_repo)
     # Resolve shared_branches: repos without explicit branches inherit the shared list
+    from sync.config_loader import resolve_repo_branches
     shared = config.get("shared_branches")
-    if shared:
-        for repo in config.get("repos", []):
-            if not repo.get("branches"):
-                branches = list(shared)
-                # If repo specifies default_branch, replace 'main' with that value
-                repo_default = repo.get("default_branch")
-                if repo_default and "main" in branches:
-                    branches[branches.index("main")] = repo_default
-                repo["branches"] = branches
+    for repo in config.get("repos", []):
+        if not repo.get("branches"):
+            repo["branches"] = resolve_repo_branches(repo, shared)
     return config
 
 
@@ -264,15 +259,27 @@ def _git_file_hash(repo_path: str, branch: str, file_path: str) -> str | None:
 
 def _git_changed_files(repo_path: str, branch: str, since_commit: str | None = None) -> list[str]:
     """Return list of files changed on *branch* since *since_commit*."""
+    # Resolve the ref: local branch or origin/<branch>
+    ref = branch
+    try:
+        check = subprocess.run(
+            ["git", "rev-parse", "--verify", branch],
+            capture_output=True, text=True, cwd=repo_path, timeout=10,
+        )
+        if check.returncode != 0:
+            ref = f"origin/{branch}"
+    except Exception:
+        ref = f"origin/{branch}"
+
     try:
         if since_commit:
             result = subprocess.run(
-                ["git", "diff", "--name-only", since_commit, branch],
+                ["git", "diff", "--name-only", since_commit, ref],
                 capture_output=True, text=True, cwd=repo_path, timeout=30,
             )
         else:
             result = subprocess.run(
-                ["git", "ls-tree", "-r", "--name-only", branch],
+                ["git", "ls-tree", "-r", "--name-only", ref],
                 capture_output=True, text=True, cwd=repo_path, timeout=30,
             )
         if result.returncode == 0:
@@ -283,16 +290,21 @@ def _git_changed_files(repo_path: str, branch: str, since_commit: str | None = N
 
 
 def _git_head_commit(repo_path: str, branch: str) -> str | None:
-    """Return HEAD commit hash for *branch*."""
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", branch],
-            capture_output=True, text=True, cwd=repo_path, timeout=10,
-        )
-        if result.returncode == 0:
-            return result.stdout.strip()
-    except Exception:
-        pass
+    """Return HEAD commit hash for *branch*.
+
+    Tries local branch first, then falls back to origin/<branch> for
+    remote-tracking refs that haven't been checked out locally.
+    """
+    for ref in (branch, f"origin/{branch}"):
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", ref],
+                capture_output=True, text=True, cwd=repo_path, timeout=10,
+            )
+            if result.returncode == 0:
+                return result.stdout.strip()
+        except Exception:
+            pass
     return None
 
 
@@ -658,6 +670,13 @@ def sync_client(
     if to_sync:
         from ingest.crawl_repos import crawl
 
+        # ChromaDB PersistentClient uses SQLite which cannot handle concurrent
+        # writers to the same database file.  Since all branches for a single
+        # client write to the same vectors/ directory, we must serialize crawl
+        # calls within a client.  Cross-client parallelism is safe (different
+        # vectors dirs).
+        _chromadb_lock = threading.Lock()
+
         def _crawl_one(repo_name, repo_path, branch, changed_list):
             """Crawl a single repo/branch. Returns (key, elapsed, error)."""
             key = f"{repo_name}/{branch}"
@@ -665,14 +684,15 @@ def sync_client(
             try:
                 # When parallel, suppress per-file progress to avoid interleaved output
                 verbose = max_workers <= 1
-                crawl(
-                    client=client,
-                    config_path=str(config_path),
-                    branches=[branch],
-                    verbose=verbose,
-                    changed_files=changed_list if changed_list else None,
-                    repo_name_filter=repo_name,
-                )
+                with _chromadb_lock:
+                    crawl(
+                        client=client,
+                        config_path=str(config_path),
+                        branches=[branch],
+                        verbose=verbose,
+                        changed_files=changed_list if changed_list else None,
+                        repo_name_filter=repo_name,
+                    )
                 elapsed_branch = time.time() - t0
                 return key, elapsed_branch, None
             except Exception as exc:
