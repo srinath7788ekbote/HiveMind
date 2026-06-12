@@ -373,7 +373,25 @@ def _copy_embeddings(
         _wait_for_memory(max_mem_pct, MEMORY_PAUSE_SECS)
 
         source_ids = list({sid for _, _, sid in batch})
-        result = source_col.get(ids=source_ids, include=["embeddings"])
+        result = None
+        for attempt in (1, 2):
+            try:
+                result = source_col.get(ids=source_ids, include=["embeddings"])
+                break
+            except Exception as exc:
+                # Transient ChromaDB internal errors (e.g. "hnsw segment
+                # reader: Nothing found on disk" on small, not-yet-compacted
+                # collections) must not kill a multi-hour run
+                if attempt == 1:
+                    print(f"    WARNING: source read failed ({str(exc)[:80]}) "
+                          f"-- retrying in 5s")
+                    time.sleep(5)
+                else:
+                    print(f"    WARNING: source read failed again -- "
+                          f"embedding these {len(batch)} chunks instead")
+        if result is None:
+            leftover.extend(chunk for chunk, _, _ in batch)
+            continue
         result_ids = result.get("ids") or []
         result_embs = result.get("embeddings")
         if result_embs is None:
@@ -691,6 +709,7 @@ def _populate_locked(
     total_present = 0
     collections_done = 0
     collections_skipped = 0
+    collections_failed = 0
     all_embed_batch_times: list[float] = []
 
     for col_name, chunks in json_files:
@@ -725,28 +744,36 @@ def _populate_locked(
         #     Default (and unknown) collections delta against THEMSELVES so
         #     a grown JSON only embeds new chunks instead of everything. ---
         info = col_info.get(col_name)
-        delta_stats = None
-        if delta:
-            if info and not info["is_default"] and info["default_collection"] != col_name:
-                source_name = info["default_collection"]
-            else:
-                source_name = col_name
-            delta_stats = _populate_collection_delta(
-                db, collection, chunks, source_name,
-                batch_size, sleep_secs, max_mem_pct,
-            )
+        try:
+            delta_stats = None
+            if delta:
+                if info and not info["is_default"] and info["default_collection"] != col_name:
+                    source_name = info["default_collection"]
+                else:
+                    source_name = col_name
+                delta_stats = _populate_collection_delta(
+                    db, collection, chunks, source_name,
+                    batch_size, sleep_secs, max_mem_pct,
+                )
 
-        if delta_stats is None:
-            embedded, batch_times = _embed_chunk_batches(
-                collection, chunks, batch_size, sleep_secs, max_mem_pct,
-            )
-            copied = 0
-            present = 0
-        else:
-            copied = delta_stats["copied"]
-            embedded = delta_stats["embedded"]
-            present = delta_stats.get("already_present", 0)
-            batch_times = delta_stats["batch_times"]
+            if delta_stats is None:
+                embedded, batch_times = _embed_chunk_batches(
+                    collection, chunks, batch_size, sleep_secs, max_mem_pct,
+                )
+                copied = 0
+                present = 0
+            else:
+                copied = delta_stats["copied"]
+                embedded = delta_stats["embedded"]
+                present = delta_stats.get("already_present", 0)
+                batch_times = delta_stats["batch_times"]
+        except Exception as exc:
+            # One broken collection must not abort the whole run -- log it,
+            # move on, and let a re-run resume this collection
+            print(f"  ERROR: {col_name} failed ({type(exc).__name__}: "
+                  f"{str(exc)[:120]}) -- continuing with next collection\n")
+            collections_failed += 1
+            continue
 
         all_embed_batch_times.extend(batch_times)
         total_embedded += embedded
@@ -788,6 +815,7 @@ def _populate_locked(
         "total_present": total_present,
         "collections_done": collections_done,
         "collections_skipped": collections_skipped,
+        "collections_failed": collections_failed,
         "elapsed": overall_elapsed,
         "elapsed_str": f"{int(hours)}h {int(minutes)}m {int(secs)}s",
         "interrupted": _shutdown_requested,
@@ -894,6 +922,8 @@ def run_all_populate(
                 print("Population complete!")
             print(f"  Collections processed: {s['collections_done']}")
             print(f"  Collections skipped (already done): {s.get('collections_skipped', 0)}")
+            if s.get("collections_failed"):
+                print(f"  Collections FAILED (re-run to retry): {s['collections_failed']}")
             print(f"  Total chunks embedded: {s['total_embedded']:,}")
             print(f"  Total chunks copied (delta): {s.get('total_copied', 0):,}")
             print(f"  Total chunks already present (delta): {s.get('total_present', 0):,}")

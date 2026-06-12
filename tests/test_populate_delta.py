@@ -469,7 +469,100 @@ class TestSelfDelta:
 
 
 # ---------------------------------------------------------------------------
-# 5. Lockfile behavior
+# 5. Resilience: transient source errors and broken collections
+# ---------------------------------------------------------------------------
+
+
+class FlakySourceCollection(FakeCollection):
+    """Raises on get-by-ids (the embeddings copy read) N times, then works."""
+
+    def __init__(self, name, fail_times):
+        super().__init__(name)
+        self.fail_times = fail_times
+
+    def get(self, ids=None, **kwargs):
+        if ids is not None and self.fail_times > 0:
+            self.fail_times -= 1
+            raise RuntimeError("Error creating hnsw segment reader: Nothing found on disk")
+        return super().get(ids=ids, **kwargs)
+
+
+class BrokenUpsertCollection(FakeCollection):
+    def upsert(self, *args, **kwargs):
+        raise RuntimeError("disk full")
+
+
+class TestResilience:
+
+    def _seed_source(self, project, cls=FakeCollection, **cls_kwargs):
+        col = cls("repoA_main", **cls_kwargs)
+        for cid, text in (("m1", "alpha content"), ("m2", "beta content"),
+                          ("m3", "gamma content")):
+            col.store[cid] = {
+                "document": text,
+                "metadata": {"content_hash": _chunk_content_hash(text),
+                             "embedding_model": EMBEDDING_MODEL_NAME},
+                "embedding": _fake_embedding(text),
+                "inferred": False,
+            }
+        project["db"].collections["repoA_main"] = col
+        _write_chunks(project["vectors"], "repoA_main", [
+            _chunk("m1", "alpha content", "repoA", "main", 0),
+            _chunk("m2", "beta content", "repoA", "main", 1),
+            _chunk("m3", "gamma content", "repoA", "main", 2),
+        ])
+        _write_chunks(project["vectors"], "repoA_release_1", [
+            _chunk("r1", "alpha content", "repoA", "release_1", 0),
+            _chunk("r2", "beta content", "repoA", "release_1", 1),
+        ])
+        return col
+
+    def test_transient_source_error_retried(self, project, capsys):
+        """One failed source read is retried and the copy still succeeds."""
+        self._seed_source(project, FlakySourceCollection, fail_times=1)
+
+        summary = _run_populate(project)
+        out = capsys.readouterr().out
+
+        assert "retrying in 5s" in out
+        assert summary["total_copied"] == 2
+        release = project["db"].collections["repoA_release_1"]
+        assert all(not rec["inferred"] for rec in release.store.values())
+
+    def test_persistent_source_error_embeds_instead(self, project, capsys):
+        """If the source keeps failing, hit chunks are embedded, not lost."""
+        self._seed_source(project, FlakySourceCollection, fail_times=99)
+
+        summary = _run_populate(project)
+        out = capsys.readouterr().out
+
+        assert "embedding these" in out
+        assert summary["total_copied"] == 0
+        release = project["db"].collections["repoA_release_1"]
+        assert release.count() == 2
+        assert all(rec["inferred"] for rec in release.store.values())
+
+    def test_broken_collection_does_not_abort_run(self, project, capsys):
+        """A collection that fails to write is skipped; the run continues."""
+        project["db"].collections["repoA_main"] = BrokenUpsertCollection("repoA_main")
+        _write_chunks(project["vectors"], "repoA_main", [
+            _chunk("m1", "alpha content", "repoA", "main", 0),
+        ])
+        _write_chunks(project["vectors"], "repoA_release_1", [
+            _chunk("r1", "release content", "repoA", "release_1", 0),
+        ])
+
+        summary = _run_populate(project)
+        out = capsys.readouterr().out
+
+        assert "ERROR: repoA_main failed" in out
+        assert summary["collections_failed"] == 1
+        # The release collection was still processed
+        assert project["db"].collections["repoA_release_1"].count() == 1
+
+
+# ---------------------------------------------------------------------------
+# 6. Lockfile behavior
 # ---------------------------------------------------------------------------
 
 
