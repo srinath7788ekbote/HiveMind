@@ -192,6 +192,9 @@ def main():
     parser.add_argument("--fetch", action="store_true",
                         help="Switch GitHub account (config github_account) and "
                              "fetch each repo before indexing")
+    parser.add_argument("--prune", action="store_true",
+                        help="Delete HTI rows for repo/branch combos no longer "
+                             "in repos.yaml before indexing")
     args = parser.parse_args()
 
     clients = discover_clients(PROJECT_ROOT)
@@ -204,6 +207,21 @@ def main():
         print("Fetching repos before indexing...")
         for client in clients:
             fetch_client_repos(client, PROJECT_ROOT)
+        print()
+
+    if args.prune:
+        from hivemind_mcp.hti.indexer import prune_unconfigured_branches
+        print("Pruning HTI rows for unconfigured repo/branch combos...")
+        for client in clients:
+            try:
+                pruned = prune_unconfigured_branches(client, PROJECT_ROOT)
+            except Exception as exc:
+                print(f"  [!] {client}: prune failed ({exc})")
+                continue
+            for combo, count in pruned.items():
+                print(f"  [>] {client}: pruned {combo} ({count} skeletons)")
+            if not pruned:
+                print(f"  [>] {client}: nothing to prune")
         print()
 
     tasks = [

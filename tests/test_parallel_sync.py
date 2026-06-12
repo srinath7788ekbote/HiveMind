@@ -534,6 +534,7 @@ repos:
     path: "{repo_posix}"
     branches:
       - main
+      - release_1
 """, encoding="utf-8")
 
     def tearDown(self):

@@ -196,6 +196,16 @@ def index_client(
                 print(f"  SKIP: {repo_name} — path not found: {repo_path}")
             continue
 
+        # Only index branches this repo actually has configured -- the
+        # branch task list is a union across repos, so without this check
+        # repos get indexed for branches that exist in git but were never
+        # requested in repos.yaml
+        repo_branches = repo_config.get("branches") or ["main"]
+        if effective_branch not in repo_branches:
+            if verbose:
+                print(f"  SKIP: {repo_name} — branch '{effective_branch}' not configured")
+            continue
+
         if verbose:
             print(f"\n  Parsing: {repo_name} ({repo_path})")
 
@@ -339,6 +349,45 @@ def index_client(
         "skipped_unchanged": skipped,
         "force": force,
     }
+
+
+def prune_unconfigured_branches(client: str, project_root: Path = None) -> dict:
+    """Delete HTI rows for repo/branch combos not present in repos.yaml.
+
+    Removes leftovers from rotated-out branches and from the old union
+    behavior that indexed every repo for every branch.  Returns
+    {"repo/branch": deleted_skeleton_count} for what was pruned.
+    """
+    root = project_root or PROJECT_ROOT
+    repos = _load_repos(client, root)
+    configured = {
+        (repo.get("name"), branch)
+        for repo in repos
+        for branch in (repo.get("branches") or ["main"])
+    }
+
+    conn = get_hti_connection(client, root)
+    try:
+        existing = conn.execute(
+            "SELECT DISTINCT repo, branch FROM hti_skeletons").fetchall()
+        pruned = {}
+        for repo_name, branch in existing:
+            if (repo_name, branch) in configured:
+                continue
+            conn.execute(
+                "DELETE FROM hti_nodes WHERE skeleton_id IN "
+                "(SELECT id FROM hti_skeletons WHERE repo = ? AND branch = ?)",
+                (repo_name, branch),
+            )
+            cursor = conn.execute(
+                "DELETE FROM hti_skeletons WHERE repo = ? AND branch = ?",
+                (repo_name, branch),
+            )
+            pruned[f"{repo_name}/{branch}"] = cursor.rowcount
+        conn.commit()
+        return pruned
+    finally:
+        conn.close()
 
 
 def main():

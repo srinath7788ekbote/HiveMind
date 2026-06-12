@@ -152,10 +152,25 @@ class TestHTIBranchContent:
         assert "release_marker" in row[0]
 
     def test_missing_branch_skipped_with_warning(self, hti_project, capsys):
-        result = index_client("testclient", branch="no_such_branch", force=True,
+        """A CONFIGURED branch that doesn't exist in git warns and skips."""
+        client_dir = hti_project["root"] / "clients" / "testclient"
+        repo_posix = str(hti_project["repo"]).replace("\\", "/")
+        (client_dir / "repos.yaml").write_text(
+            f"client_name: testclient\nrepos:\n"
+            f"  - name: fakerepo\n    path: \"{repo_posix}\"\n"
+            f"    branches:\n      - main\n      - ghost_branch\n",
+            encoding="utf-8",
+        )
+        result = index_client("testclient", branch="ghost_branch", force=True,
                               project_root=hti_project["root"])
         assert result["skeleton_count"] == 0
         assert "cannot materialize branch" in capsys.readouterr().out
+
+    def test_unconfigured_branch_skipped_silently(self, hti_project):
+        """A branch not in the repo's config is skipped without git work."""
+        result = index_client("testclient", branch="no_such_branch", force=True,
+                              project_root=hti_project["root"])
+        assert result["skeleton_count"] == 0
 
     def test_non_git_directory_keeps_old_behavior(self, tmp_path):
         """Plain directories (test fixtures, exports) are walked as before."""
@@ -177,6 +192,79 @@ class TestHTIBranchContent:
                           project_root=tmp_path)
         assert r1["skeleton_count"] == 1
         assert r2["skeleton_count"] == 1
+
+
+class TestBranchConfigFiltering:
+
+    @pytest.fixture
+    def two_repo_project(self, tmp_path):
+        """Two plain repos with different configured branch sets."""
+        repo_a = tmp_path / "repoA"
+        repo_a.mkdir()
+        (repo_a / "a.yaml").write_text("a: 1\n", encoding="utf-8")
+        repo_b = tmp_path / "repoB"
+        repo_b.mkdir()
+        (repo_b / "b.yaml").write_text("b: 1\n", encoding="utf-8")
+
+        client_dir = tmp_path / "clients" / "fc"
+        client_dir.mkdir(parents=True)
+        a_posix = str(repo_a).replace("\\", "/")
+        b_posix = str(repo_b).replace("\\", "/")
+        (client_dir / "repos.yaml").write_text(
+            f"client_name: fc\nrepos:\n"
+            f"  - name: repoA\n    path: \"{a_posix}\"\n"
+            f"    branches:\n      - develop\n      - release_1\n"
+            f"  - name: repoB\n    path: \"{b_posix}\"\n"
+            f"    branches:\n      - main\n",
+            encoding="utf-8",
+        )
+        return tmp_path
+
+    def test_unconfigured_branch_skipped_per_repo(self, two_repo_project):
+        """Indexing branch 'main' must not touch repoA (develop/release only)."""
+        result = index_client("fc", branch="main", force=True,
+                              project_root=two_repo_project)
+        assert result["skeleton_count"] == 1  # repoB only
+
+        conn = get_hti_connection("fc", two_repo_project)
+        repos = [r[0] for r in conn.execute(
+            "SELECT DISTINCT repo FROM hti_skeletons WHERE branch='main'").fetchall()]
+        conn.close()
+        assert repos == ["repoB"]
+
+    def test_prune_removes_unconfigured_combos(self, two_repo_project):
+        """prune_unconfigured_branches deletes junk rows, keeps configured ones."""
+        from hivemind_mcp.hti.indexer import prune_unconfigured_branches
+
+        conn = get_hti_connection("fc", two_repo_project)
+        for repo_name, branch in (("repoA", "develop"), ("repoA", "main"),
+                                  ("repoB", "main"), ("repoB", "develop"),
+                                  ("gone-repo", "main")):
+            sid = f"fc:{repo_name}:{branch}:x.yaml"
+            conn.execute(
+                "INSERT INTO hti_skeletons (id, client, repo, branch, file_path, "
+                "file_type, skeleton_json, node_count, mtime_epoch) "
+                "VALUES (?, 'fc', ?, ?, 'x.yaml', 'yaml', '{}', 1, 1)",
+                (sid, repo_name, branch),
+            )
+            conn.execute(
+                "INSERT INTO hti_nodes (id, skeleton_id, node_path, depth, content_json) "
+                "VALUES (?, ?, 'root', 0, '{}')",
+                (f"{sid}:root", sid),
+            )
+        conn.commit()
+        conn.close()
+
+        pruned = prune_unconfigured_branches("fc", two_repo_project)
+
+        assert pruned == {"repoA/main": 1, "repoB/develop": 1, "gone-repo/main": 1}
+        conn = get_hti_connection("fc", two_repo_project)
+        remaining = sorted(conn.execute(
+            "SELECT repo, branch FROM hti_skeletons").fetchall())
+        node_count = conn.execute("SELECT COUNT(*) FROM hti_nodes").fetchone()[0]
+        conn.close()
+        assert remaining == [("repoA", "develop"), ("repoB", "main")]
+        assert node_count == 2
 
 
 class TestMaterializeBranch:
