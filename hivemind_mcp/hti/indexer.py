@@ -12,7 +12,11 @@ Usage:
 import argparse
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 from pathlib import Path
 
@@ -74,6 +78,69 @@ def _walk_repo_files(repo_path: str) -> list:
     return files
 
 
+def _run_git(repo_path: str, args: list[str], timeout: int = 60):
+    """Run git in a repo, returning the CompletedProcess (or None on error)."""
+    try:
+        return subprocess.run(
+            ["git"] + args, cwd=repo_path,
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _is_git_repo(repo_path: str) -> bool:
+    result = _run_git(repo_path, ["rev-parse", "--git-dir"])
+    return result is not None and result.returncode == 0
+
+
+def _get_current_branch(repo_path: str) -> str:
+    result = _run_git(repo_path, ["branch", "--show-current"])
+    if result is not None and result.returncode == 0:
+        return result.stdout.strip()
+    return ""
+
+
+def _materialize_branch(repo_path: str, branch: str) -> str | None:
+    """Extract a branch's content into a temp dir via `git archive`.
+
+    Never touches the working tree, so parallel branch-indexing tasks
+    cannot race on checkouts and a dirty working tree is irrelevant.
+    Tries the local branch first, then origin/<branch> for remote-only
+    branches.  Returns the temp dir path, or None if the branch cannot
+    be resolved.  Caller must delete the returned directory.
+    """
+    ref = None
+    for candidate in (branch, f"origin/{branch}"):
+        result = _run_git(repo_path, ["rev-parse", "--verify", "--quiet", candidate])
+        if result is not None and result.returncode == 0:
+            ref = candidate
+            break
+    if ref is None:
+        return None
+
+    tmp = tempfile.mkdtemp(prefix="hti_branch_")
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            ["git", "archive", "--format=tar", ref],
+            cwd=repo_path, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
+            tar.extractall(tmp, filter="data")
+        if proc.wait(timeout=300) != 0:
+            raise OSError(f"git archive {ref} failed")
+        return tmp
+    except Exception:
+        if proc is not None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None
+
+
 def index_client(
     client: str,
     branch: str = None,
@@ -132,53 +199,71 @@ def index_client(
         if verbose:
             print(f"\n  Parsing: {repo_name} ({repo_path})")
 
-        files = _walk_repo_files(repo_path)
-        repo_file_count = 0
-
-        for file_path in files:
-            try:
-                rel_path = str(file_path.relative_to(repo_path)).replace("\\", "/")
-            except ValueError:
-                rel_path = str(file_path)
-
-            skeleton_id = f"{client}:{repo_name}:{effective_branch}:{rel_path}"
-
-            # Incremental: check mtime
-            file_mtime = int(file_path.stat().st_mtime)
-            if not force:
-                prev_mtime = existing_mtimes.get(skeleton_id)
-                if prev_mtime is not None and prev_mtime >= file_mtime:
-                    skipped += 1
-                    continue
-
-            # Read and extract
-            ext = file_path.suffix.lower()
-            try:
-                content = file_path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+        # --- Make sure we parse the *branch's* content, not whatever is
+        #     checked out.  For a different branch, materialize it into a
+        #     temp dir via git archive (no checkout -- parallel-safe).
+        #     Non-git directories keep the old walk-the-dir behavior. ---
+        walk_root = repo_path
+        temp_dir = None
+        if _is_git_repo(repo_path) and effective_branch != _get_current_branch(repo_path):
+            temp_dir = _materialize_branch(repo_path, effective_branch)
+            if temp_dir is None:
+                print(f"  WARNING: cannot materialize branch '{effective_branch}' "
+                      f"for {repo_name} -- skipping (would index wrong content)")
                 continue
+            walk_root = temp_dir
 
-            file_type = detect_file_type(rel_path, content)
+        try:
+            files = _walk_repo_files(walk_root)
+            repo_file_count = 0
 
-            if ext in (".tf", ".hcl"):
+            for file_path in files:
                 try:
-                    skeleton, nodes = extract_hcl_tree(str(file_path))
-                except ImportError:
+                    rel_path = str(file_path.relative_to(walk_root)).replace("\\", "/")
+                except ValueError:
+                    rel_path = str(file_path)
+
+                skeleton_id = f"{client}:{repo_name}:{effective_branch}:{rel_path}"
+
+                # Incremental: check mtime
+                file_mtime = int(file_path.stat().st_mtime)
+                if not force:
+                    prev_mtime = existing_mtimes.get(skeleton_id)
+                    if prev_mtime is not None and prev_mtime >= file_mtime:
+                        skipped += 1
+                        continue
+
+                # Read and extract
+                ext = file_path.suffix.lower()
+                try:
+                    content = file_path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
                     continue
-            else:
-                skeleton, nodes = extract_yaml_tree(str(file_path))
 
-            if "_error" in skeleton:
-                continue
+                file_type = detect_file_type(rel_path, content)
 
-            skeleton_json = json.dumps(skeleton, separators=(",", ":"))
-            parsed_data.append((skeleton_id, repo_name, rel_path, file_type,
-                                skeleton_json, nodes, file_mtime))
-            repo_file_count += 1
+                if ext in (".tf", ".hcl"):
+                    try:
+                        skeleton, nodes = extract_hcl_tree(str(file_path))
+                    except ImportError:
+                        continue
+                else:
+                    skeleton, nodes = extract_yaml_tree(str(file_path))
 
-        total_files += repo_file_count
-        if verbose:
-            print(f"    Files parsed: {repo_file_count}")
+                if "_error" in skeleton:
+                    continue
+
+                skeleton_json = json.dumps(skeleton, separators=(",", ":"))
+                parsed_data.append((skeleton_id, repo_name, rel_path, file_type,
+                                    skeleton_json, nodes, file_mtime))
+                repo_file_count += 1
+
+            total_files += repo_file_count
+            if verbose:
+                print(f"    Files parsed: {repo_file_count}")
+        finally:
+            if temp_dir:
+                shutil.rmtree(temp_dir, ignore_errors=True)
 
     # --- Phase 3: Write to SQLite in batches with retry ---
     if parsed_data:

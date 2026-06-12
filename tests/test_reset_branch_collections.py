@@ -93,19 +93,52 @@ class TestResetCollection:
 
         deleted = reset_collection("c1", "services_release_26_6", project, db)
 
-        assert deleted == {"json": True, "state": True, "chroma": True}
+        assert deleted == {"json": True, "state": True, "chroma": True, "hti": False}
         assert not (project / "memory" / "c1" / "vectors" / "services_release_26_6.json").exists()
         assert not (project / "memory" / "c1" / "embed_state_services_release_26_6.json").exists()
         assert db.deleted == ["services_release_26_6"]
 
     def test_missing_artifacts_reported_false(self, project):
         deleted = reset_collection("c1", "missing_collection", project, FakeDB())
-        assert deleted == {"json": False, "state": False, "chroma": False}
+        assert deleted == {"json": False, "state": False, "chroma": False, "hti": False}
 
     def test_no_db_skips_chroma(self, project):
         _seed_collection_files(project, "services_release_26_6")
         deleted = reset_collection("c1", "services_release_26_6", project, db=None)
-        assert deleted == {"json": True, "state": True, "chroma": False}
+        assert deleted == {"json": True, "state": True, "chroma": False, "hti": False}
+
+    def test_hti_rows_purged_for_repo_branch(self, project):
+        """HTI skeletons + nodes for the reset branch are deleted; other branches kept."""
+        from hivemind_mcp.hti.utils import get_hti_connection
+
+        conn = get_hti_connection("c1", project)
+        for branch in ("develop", "release_26_6"):
+            sid = f"c1:services:{branch}:app.yaml"
+            conn.execute(
+                "INSERT INTO hti_skeletons (id, client, repo, branch, file_path, "
+                "file_type, skeleton_json, node_count, mtime_epoch) "
+                "VALUES (?, 'c1', 'services', ?, 'app.yaml', 'yaml', '{}', 1, 1)",
+                (sid, branch),
+            )
+            conn.execute(
+                "INSERT INTO hti_nodes (id, skeleton_id, node_path, depth, content_json) "
+                "VALUES (?, ?, 'root', 0, '{}')",
+                (f"{sid}:root", sid),
+            )
+        conn.commit()
+        conn.close()
+
+        deleted = reset_collection("c1", "services_release_26_6", project,
+                                   db=None, repo="services", branch="release_26_6")
+        assert deleted["hti"] is True
+
+        conn = get_hti_connection("c1", project)
+        rows = conn.execute(
+            "SELECT branch FROM hti_skeletons ORDER BY branch").fetchall()
+        node_count = conn.execute("SELECT COUNT(*) FROM hti_nodes").fetchone()[0]
+        conn.close()
+        assert [r[0] for r in rows] == ["develop"]
+        assert node_count == 1
 
 
 # ---------------------------------------------------------------------------

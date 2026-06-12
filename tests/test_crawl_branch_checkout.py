@@ -218,6 +218,22 @@ class TestCheckoutSafety:
         assert "no_such_branch" not in snaps
         assert get_current_branch(str(crawl_env["repo"])) == "main"
 
+    def test_remote_only_branch_checked_out_via_tracking(self, crawl_env):
+        """Branches existing only as origin/<branch> (cloned repos, the gail
+        topology) are checked out via git's tracking-branch DWIM."""
+        origin = crawl_env["repo"]
+        clone = crawl_env["root"] / "clonerepo"
+        _git(crawl_env["root"], "clone", str(origin), str(clone))
+        local = _git(clone, "branch", "--format=%(refname:short)")
+        assert "release_x" not in local.splitlines()
+
+        config = _write_config(crawl_env["root"], clone, ["main", "release_x"])
+        crawl_repos.crawl(client="testclient", config_path=str(config))
+
+        snaps = crawl_env["snapshots"]
+        assert snaps["release_x"]["app.yaml"] == "env: release-content\n"
+        assert get_current_branch(str(clone)) == "main"
+
     def test_failed_branch_not_marked_indexed(self, crawl_env):
         """A skipped branch must not be recorded in branch_index.json."""
         import json

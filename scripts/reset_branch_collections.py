@@ -5,6 +5,7 @@ For each <repo>_<branch> collection this removes:
   - memory/<client>/vectors/<collection>.json     (chunk JSON)
   - memory/<client>/embed_state_<collection>.json (mtime checkpoint)
   - the ChromaDB collection inside memory/<client>/vectors/
+  - the repo/branch rows in memory/<client>/hti.sqlite (skeletons + nodes)
 
 Default-branch collections are never touched unless named explicitly
 via --collections.
@@ -32,6 +33,26 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from scripts.populate_chromadb import _acquire_lock, _release_lock  # noqa: E402
 
 
+def _collection_repo_branch_map(client: str, project_root: Path | None = None) -> dict[str, tuple[str, str]]:
+    """Map '{repo}_{branch}' collection names to (repo, branch) tuples.
+
+    Needed because repo and branch names can both contain underscores --
+    the collection name alone cannot be split reliably.
+    """
+    root = project_root or PROJECT_ROOT
+    from sync.config_loader import load_client_config
+    config = load_client_config(client, root)
+
+    mapping = {}
+    for repo in config.get("repos", []):
+        repo_name = repo.get("name", "")
+        if not repo_name:
+            continue
+        for branch in repo.get("branches") or []:
+            mapping[f"{repo_name}_{branch}"] = (repo_name, branch)
+    return mapping
+
+
 def resolve_non_default_collections(client: str, project_root: Path | None = None) -> list[str]:
     """Return '{repo}_{branch}' names for every non-default branch in repos.yaml."""
     root = project_root or PROJECT_ROOT
@@ -51,16 +72,41 @@ def resolve_non_default_collections(client: str, project_root: Path | None = Non
     return collections
 
 
-def reset_collection(client: str, collection_name: str,
-                     project_root: Path | None = None, db=None) -> dict:
-    """Delete the JSON, embed state, and ChromaDB collection for one collection.
+def _purge_hti_rows(mem: Path, repo: str, branch: str) -> bool:
+    """Delete HTI skeleton + node rows for a repo/branch. Returns True if any."""
+    hti_db = mem / "hti.sqlite"
+    if not hti_db.exists():
+        return False
+    import sqlite3
+    conn = sqlite3.connect(str(hti_db), timeout=60)
+    try:
+        conn.execute(
+            "DELETE FROM hti_nodes WHERE skeleton_id IN "
+            "(SELECT id FROM hti_skeletons WHERE repo = ? AND branch = ?)",
+            (repo, branch),
+        )
+        cursor = conn.execute(
+            "DELETE FROM hti_skeletons WHERE repo = ? AND branch = ?",
+            (repo, branch),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
 
-    Returns {"json": bool, "state": bool, "chroma": bool} -- True where
-    something existed and was deleted.
+
+def reset_collection(client: str, collection_name: str,
+                     project_root: Path | None = None, db=None,
+                     repo: str | None = None, branch: str | None = None) -> dict:
+    """Delete the JSON, embed state, ChromaDB collection, and HTI rows.
+
+    repo/branch enable the HTI purge; without them only the embedding
+    artifacts are removed.  Returns {"json": bool, "state": bool,
+    "chroma": bool, "hti": bool} -- True where something was deleted.
     """
     root = project_root or PROJECT_ROOT
     mem = root / "memory" / client
-    deleted = {"json": False, "state": False, "chroma": False}
+    deleted = {"json": False, "state": False, "chroma": False, "hti": False}
 
     json_file = mem / "vectors" / f"{collection_name}.json"
     if json_file.exists():
@@ -78,6 +124,12 @@ def reset_collection(client: str, collection_name: str,
             deleted["chroma"] = True
         except Exception:
             pass  # collection doesn't exist
+
+    if repo and branch:
+        try:
+            deleted["hti"] = _purge_hti_rows(mem, repo, branch)
+        except Exception as exc:
+            print(f"      WARNING: HTI purge failed for {repo}/{branch}: {exc}")
 
     return deleted
 
@@ -120,9 +172,15 @@ def run_reset(client: str, collections: list[str], yes: bool = False,
                 print(f"  WARNING: could not open ChromaDB ({exc}) -- "
                       f"only JSON/state files will be deleted")
 
+        try:
+            repo_branch_map = _collection_repo_branch_map(client, root)
+        except Exception:
+            repo_branch_map = {}
+
         reset_names = []
         for name in collections:
-            deleted = reset_collection(client, name, root, db)
+            repo, branch = repo_branch_map.get(name, (None, None))
+            deleted = reset_collection(client, name, root, db, repo=repo, branch=branch)
             parts = [k for k, v in deleted.items() if v]
             print(f"    Reset {name}: deleted {', '.join(parts) if parts else 'nothing (already gone)'}")
             reset_names.append(name)
@@ -132,6 +190,7 @@ def run_reset(client: str, collections: list[str], yes: bool = False,
         print("    1. python ingest/crawl_repos.py --client <client> --config clients/<client>/repos.yaml "
               "--branch <branch> --chunks-only")
         print("    2. python scripts/populate_chromadb.py --client <client>")
+        print("    3. python scripts/hti_index_all.py  (or make sync -- HTI rows were purged)")
         return {"client": client, "reset": reset_names, "planned": collections}
     finally:
         _release_lock(client, root)
