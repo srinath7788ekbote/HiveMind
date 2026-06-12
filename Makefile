@@ -44,6 +44,7 @@ help:
 	@echo    make check-freshness    Check branch freshness vs remote
 	@echo    make check-freshness CLIENT=xxx  Check freshness for one client
 	@echo    make rotate-branches CLIENT=xxx  Auto-rotate release branches
+	@echo    make rebuild-branches CLIENT=xxx Reset + rebuild non-default branch collections
 	@echo.
 	@echo  HTI (Structural Search):
 	@echo.
@@ -211,11 +212,33 @@ endif
 
 # ── status ────────────────────────────────────────────────
 status:
+	@echo.
+	@echo ============================================
+	@echo           HIVEMIND STATUS
+	@echo ============================================
 ifdef CLIENT
+	@echo.
+	@echo --- KB Sync Status: $(CLIENT) ---
 	@.venv\Scripts\python scripts\sync_kb.py --status --client $(CLIENT)
+	@echo.
+	@echo --- ChromaDB Embedding Status: $(CLIENT) ---
+	@.venv\Scripts\python scripts\populate_chromadb.py --client $(CLIENT) --verify
+	@echo.
+	@echo --- HTI Status: $(CLIENT) ---
+	@.venv\Scripts\python -c "import sqlite3; from pathlib import Path; c='$(CLIENT)'; db=Path(f'memory/{c}/hti.sqlite'); print(f'  {c}: {sqlite3.connect(str(db)).execute(\"SELECT COUNT(*) FROM hti_skeletons\").fetchone()[0]:,} skeletons, {sqlite3.connect(str(db)).execute(\"SELECT COUNT(*) FROM hti_nodes\").fetchone()[0]:,} nodes') if db.exists() else print(f'  {c}: HTI not indexed (run make hti-setup CLIENT={c})')"
 else
+	@echo.
+	@echo --- KB Sync Status ---
 	@.venv\Scripts\python scripts\sync_kb.py --status
+	@echo.
+	@echo --- ChromaDB Embedding Status ---
+	@.venv\Scripts\python scripts\populate_chromadb.py --verify
+	@echo.
+	@echo --- HTI Status ---
+	@.venv\Scripts\python -c "import sqlite3; from pathlib import Path; clients=[d.name for d in Path('clients').iterdir() if d.is_dir() and not d.name.startswith('_') and (d/'repos.yaml').exists()]; [print(f'  {c}: {sqlite3.connect(str(Path(f\"memory/{c}/hti.sqlite\"))).execute(\"SELECT COUNT(*) FROM hti_skeletons\").fetchone()[0]:,} skeletons, {sqlite3.connect(str(Path(f\"memory/{c}/hti.sqlite\"))).execute(\"SELECT COUNT(*) FROM hti_nodes\").fetchone()[0]:,} nodes') if Path(f'memory/{c}/hti.sqlite').exists() else print(f'  {c}: HTI not indexed (run make hti-setup CLIENT={c})') for c in clients]"
 endif
+	@echo.
+	@echo ============================================
 
 # ── test ──────────────────────────────────────────────────
 test:
@@ -355,4 +378,40 @@ else
 	@.venv\Scripts\python scripts\rotate_branches.py --client $(CLIENT) --keep 4 --cleanup
 endif
 
-.PHONY: help setup crawl-all crawl sync full-sync bootstrap-embed chromadb chromadb-all status test server add-client docs verify recall save-investigation start stop hti-migrate hti-index hti-status hti-setup benchmark benchmark-v1 benchmark-quick benchmark-report check-freshness rotate-branches
+# ── rebuild-branches ─────────────────────────────────────
+# Reset + rebuild every non-default branch collection for a client.
+# Use when branch collections hold wrong/mislabeled content.
+# Default-branch collections are kept; populate copies unchanged
+# embeddings from them (branch-delta), so only real differences embed.
+rebuild-branches:
+ifndef CLIENT
+	@echo ERROR: CLIENT is required. Usage: make rebuild-branches CLIENT=dfin_gail_ai
+	@exit /b 1
+else
+	@echo.
+	@echo ============================================
+	@echo  REBUILD BRANCH COLLECTIONS: $(CLIENT)
+	@echo ============================================
+	@echo.
+	@echo [1/4] Resetting non-default branch collections (JSON + ChromaDB + HTI)...
+	@.venv\Scripts\python scripts\reset_branch_collections.py --client $(CLIENT) --non-default --yes
+	@echo.
+	@echo [2/4] Re-crawling chunks (fetch + per-branch checkout, no embedding)...
+	@.venv\Scripts\python ingest\crawl_repos.py --client $(CLIENT) --config clients\$(CLIENT)\repos.yaml --chunks-only --fetch --verbose
+	@echo.
+	@echo [3/4] Populating ChromaDB (branch-delta)...
+	@.venv\Scripts\python scripts\populate_chromadb.py --client $(CLIENT)
+	@echo.
+	@echo [4/4] Re-indexing HTI...
+ifdef WORKERS
+	@.venv\Scripts\python scripts\hti_index_all.py --workers $(WORKERS) 2>nul || echo HTI: skipped (run make hti-setup first)
+else
+	@.venv\Scripts\python scripts\hti_index_all.py 2>nul || echo HTI: skipped (run make hti-setup first)
+endif
+	@echo.
+	@echo ============================================
+	@echo  REBUILD COMPLETE: $(CLIENT)
+	@echo ============================================
+endif
+
+.PHONY: help setup crawl-all crawl sync full-sync bootstrap-embed chromadb chromadb-all status test server add-client docs verify recall save-investigation start stop hti-migrate hti-index hti-status hti-setup benchmark benchmark-v1 benchmark-quick benchmark-report check-freshness rotate-branches rebuild-branches

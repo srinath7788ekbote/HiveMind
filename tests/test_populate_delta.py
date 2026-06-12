@@ -387,7 +387,89 @@ class TestDeltaPopulate:
 
 
 # ---------------------------------------------------------------------------
-# 4. Lockfile behavior
+# 4. Self-delta: existing collections only embed new chunks
+# ---------------------------------------------------------------------------
+
+
+class TestSelfDelta:
+
+    def _stamped_record(self, text):
+        return {
+            "document": text,
+            "metadata": {"content_hash": hashlib.sha256(text.encode()).hexdigest(),
+                         "embedding_model": EMBEDDING_MODEL_NAME},
+            "embedding": _fake_embedding(text),
+            "inferred": False,
+        }
+
+    def test_grown_default_collection_embeds_only_new_chunks(self, project):
+        """A default collection whose JSON grew must NOT re-embed everything."""
+        _write_chunks(project["vectors"], "repoA_main", [
+            _chunk("m1", "alpha content", "repoA", "main", 0),
+            _chunk("m2", "beta content", "repoA", "main", 1),
+            _chunk("m3", "BRAND NEW content", "repoA", "main", 2),
+        ])
+        main = project["db"].get_or_create_collection("repoA_main")
+        main.store["m1"] = self._stamped_record("alpha content")
+        main.store["m2"] = self._stamped_record("beta content")
+
+        summary = _run_populate(project)
+
+        assert summary["total_present"] == 2
+        assert summary["total_embedded"] == 1
+        # The already-present chunks were never rewritten
+        upserted_ids = [i for call in main.upsert_calls for i in call["ids"]]
+        assert "m1" not in upserted_ids
+        assert "m2" not in upserted_ids
+        assert "m3" in upserted_ids
+
+    def test_self_delta_changed_chunk_same_id_is_reembedded(self, project):
+        """Same chunk id with different content (file edited) must re-embed."""
+        _write_chunks(project["vectors"], "repoA_main", [
+            _chunk("m1", "alpha content EDITED", "repoA", "main", 0),
+            _chunk("m2", "beta content", "repoA", "main", 1),
+        ])
+        main = project["db"].get_or_create_collection("repoA_main")
+        main.store["m1"] = self._stamped_record("alpha content")
+
+        summary = _run_populate(project)
+
+        assert summary["total_embedded"] == 2  # edited m1 + new m2
+        assert main.store["m1"]["document"] == "alpha content EDITED"
+        assert main.store["m1"]["inferred"] is True
+
+    def test_self_delta_unstamped_collection_falls_back(self, project, capsys):
+        """Legacy collections without model stamps fall back to full embed."""
+        _write_chunks(project["vectors"], "repoA_main", [
+            _chunk("m1", "alpha content", "repoA", "main", 0),
+            _chunk("m2", "beta content", "repoA", "main", 1),
+            _chunk("m3", "gamma content", "repoA", "main", 2),
+        ])
+        main = project["db"].get_or_create_collection("repoA_main")
+        main.store["m1"] = {
+            "document": "alpha content", "metadata": {},
+            "embedding": _fake_embedding("alpha content"), "inferred": True,
+        }
+
+        summary = _run_populate(project)
+
+        assert "model stamp mismatch" in capsys.readouterr().out
+        assert summary["total_present"] == 0
+        assert summary["total_embedded"] == 3
+
+    def test_new_collection_still_fully_embedded(self, project):
+        """Self-delta on an empty/new collection falls back to full embed."""
+        _write_chunks(project["vectors"], "repoA_main", [
+            _chunk("m1", "alpha content", "repoA", "main", 0),
+        ])
+        summary = _run_populate(project)
+        assert summary["total_embedded"] == 1
+        assert summary["total_present"] == 0
+        assert summary["total_copied"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 5. Lockfile behavior
 # ---------------------------------------------------------------------------
 
 

@@ -498,17 +498,22 @@ def _populate_collection_delta(
 
     hits: list[tuple[dict, str, str]] = []
     misses: list[dict] = []
+    already_present = 0
     for chunk in chunks:
         content_hash = _chunk_content_hash(chunk["text"])
         source_id = hash_map.get(content_hash)
-        if source_id:
+        if source_id == chunk["id"]:
+            # Same id + same content already in this collection (self-delta /
+            # resumed run) -- nothing to write at all
+            already_present += 1
+        elif source_id:
             hits.append((chunk, content_hash, source_id))
         else:
             misses.append(chunk)
     del hash_map
 
-    print(f"    Delta vs '{source_name}': {len(hits):,} hash hits, "
-          f"{len(misses):,} misses to embed")
+    print(f"    Delta vs '{source_name}': {already_present:,} already present, "
+          f"{len(hits):,} hash hits, {len(misses):,} misses to embed")
 
     copied, leftover = _copy_embeddings(source, collection, hits, batch_size, max_mem_pct)
     misses.extend(leftover)
@@ -520,6 +525,7 @@ def _populate_collection_delta(
     return {
         "copied": copied,
         "embedded": embedded,
+        "already_present": already_present,
         "batch_times": batch_times,
         "source": source_name,
     }
@@ -682,6 +688,7 @@ def _populate_locked(
     overall_start = time.time()
     total_embedded = 0
     total_copied = 0
+    total_present = 0
     collections_done = 0
     collections_skipped = 0
     all_embed_batch_times: list[float] = []
@@ -714,12 +721,18 @@ def _populate_locked(
         )
 
         # --- Delta path: non-default branches copy embeddings from the
-        #     repo's default-branch collection where content hashes match ---
+        #     repo's default-branch collection where content hashes match.
+        #     Default (and unknown) collections delta against THEMSELVES so
+        #     a grown JSON only embeds new chunks instead of everything. ---
         info = col_info.get(col_name)
         delta_stats = None
-        if delta and info and not info["is_default"] and info["default_collection"] != col_name:
+        if delta:
+            if info and not info["is_default"] and info["default_collection"] != col_name:
+                source_name = info["default_collection"]
+            else:
+                source_name = col_name
             delta_stats = _populate_collection_delta(
-                db, collection, chunks, info["default_collection"],
+                db, collection, chunks, source_name,
                 batch_size, sleep_secs, max_mem_pct,
             )
 
@@ -728,28 +741,37 @@ def _populate_locked(
                 collection, chunks, batch_size, sleep_secs, max_mem_pct,
             )
             copied = 0
+            present = 0
         else:
             copied = delta_stats["copied"]
             embedded = delta_stats["embedded"]
+            present = delta_stats.get("already_present", 0)
             batch_times = delta_stats["batch_times"]
 
         all_embed_batch_times.extend(batch_times)
         total_embedded += embedded
         total_copied += copied
+        total_present += present
 
         col_elapsed = time.time() - col_start
         collections_done += 1
 
-        if copied:
+        if copied or present:
             avg_batch = (
                 sum(all_embed_batch_times) / len(all_embed_batch_times)
                 if all_embed_batch_times else DEFAULT_EMBED_BATCH_SECS
             )
-            saved_secs = ((copied + batch_size - 1) // batch_size) * (avg_batch + sleep_secs)
+            avoided = copied + present
+            saved_secs = ((avoided + batch_size - 1) // batch_size) * (avg_batch + sleep_secs)
             saved_m, saved_s = divmod(int(saved_secs), 60)
-            print(f"  Collection complete: {col_name} -- copied {copied:,} chunks "
-                  f"from {delta_stats['source']}, embedded {embedded:,} new chunks, "
-                  f"{copied + embedded:,} total, saved ~{saved_m}m {saved_s}s "
+            parts = []
+            if copied:
+                parts.append(f"copied {copied:,} chunks from {delta_stats['source']}")
+            if present:
+                parts.append(f"{present:,} already present")
+            print(f"  Collection complete: {col_name} -- {', '.join(parts)}, "
+                  f"embedded {embedded:,} new chunks, "
+                  f"{copied + present + embedded:,} total, saved ~{saved_m}m {saved_s}s "
                   f"({col_elapsed:.1f}s)\n")
         else:
             print(f"  Collection complete: {col_name} ({col_elapsed:.1f}s)\n")
@@ -763,6 +785,7 @@ def _populate_locked(
         "client": client,
         "total_embedded": total_embedded,
         "total_copied": total_copied,
+        "total_present": total_present,
         "collections_done": collections_done,
         "collections_skipped": collections_skipped,
         "elapsed": overall_elapsed,
@@ -873,6 +896,7 @@ def run_all_populate(
             print(f"  Collections skipped (already done): {s.get('collections_skipped', 0)}")
             print(f"  Total chunks embedded: {s['total_embedded']:,}")
             print(f"  Total chunks copied (delta): {s.get('total_copied', 0):,}")
+            print(f"  Total chunks already present (delta): {s.get('total_present', 0):,}")
             print(f"  Total time: {s.get('elapsed_str', 'n/a')}")
             print("=" * 60)
 
