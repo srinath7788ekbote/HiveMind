@@ -325,6 +325,7 @@ def embed_repo(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     file_extensions: Optional[set] = None,
     verbose: bool = False,
+    skip_embed: bool = False,
 ) -> dict:
     """
     Embed all relevant files from a repository into ChromaDB.
@@ -338,6 +339,10 @@ def embed_repo(
         collection_name: ChromaDB collection name. Defaults to repo name.
         chunk_size: Characters per chunk.
         file_extensions: Set of file extensions to include. Defaults to common ones.
+        skip_embed: When True, write JSON chunk files and embed state only --
+            no ChromaDB writes, no embedding model. Use this to regenerate
+            chunk JSONs cheaply and let populate_chromadb.py (branch-delta)
+            handle the embedding.
 
     Returns:
         dict with keys: chunk_count, file_count, collection_name, skipped_files
@@ -407,6 +412,18 @@ def embed_repo(
         _save_embed_state(mem, collection_name, embed_state)
         return {"chunk_count": 0, "file_count": 0, "collection_name": collection_name,
                 "skipped_files": skipped_files}
+
+    if skip_embed:
+        # Chunks-only mode: JSON + state, no ChromaDB / model work
+        _write_json_chunks(mem, collection_name, all_chunks)
+        _save_embed_state(mem, collection_name, embed_state)
+        return {
+            "chunk_count": len(all_chunks),
+            "file_count": file_count,
+            "skipped_files": skipped_files,
+            "collection_name": collection_name,
+            "skip_embed": True,
+        }
 
     # Try to use ChromaDB for vector storage
     try:

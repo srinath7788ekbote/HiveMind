@@ -130,6 +130,7 @@ def crawl(
     verbose: bool = False,
     changed_files: list[str] | None = None,
     repo_name_filter: str | None = None,
+    chunks_only: bool = False,
 ) -> dict:
     """
     Main crawl function. Orchestrates all ingestion steps.
@@ -143,6 +144,8 @@ def crawl(
         changed_files: Optional list of relative file paths that changed.
             When provided, only these files are classified/embedded (fast sync).
         repo_name_filter: Optional repo name to process. Skips all other repos.
+        chunks_only: Skip ChromaDB embedding -- write JSON chunk files only.
+            Pair with populate_chromadb.py (branch-delta) to embed cheaply.
 
     Returns:
         Summary dict with counts and timing.
@@ -262,6 +265,7 @@ def crawl(
                     branch=branch,
                     collection_name=f"{repo_name}_{branch}",
                     verbose=verbose,
+                    skip_embed=chunks_only,
                 )
                 total_chunks += result.get("chunk_count", 0)
 
@@ -344,6 +348,9 @@ def main():
     parser.add_argument("--config", required=True, help="Path to repos.yaml config file")
     parser.add_argument("--branch", action="append", dest="branches", help="Specific branch(es) to index")
     parser.add_argument("--incremental", action="store_true", help="Only update changed files")
+    parser.add_argument("--chunks-only", action="store_true",
+                        help="Write JSON chunk files only, skip ChromaDB embedding "
+                             "(embed later via populate_chromadb.py branch-delta)")
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose output")
     args = parser.parse_args()
 
@@ -362,6 +369,7 @@ def main():
         branches=args.branches,
         incremental=args.incremental,
         verbose=args.verbose,
+        chunks_only=args.chunks_only,
     )
 
     print("\n" + "=" * 60)
