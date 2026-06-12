@@ -26,7 +26,13 @@ from ingest.extract_relationships import extract_relationships, save_to_graph_db
 from ingest.embed_chunks import embed_repo
 from ingest.branch_indexer import BranchIndex, get_current_branch, get_repo_branches, classify_branch_tier
 from ingest.classify_files import classify_directory, classify_file_list
-from sync.git_utils import get_head_hash, checkout_branch, has_uncommitted_changes
+from sync.git_utils import (
+    get_head_hash,
+    checkout_branch,
+    has_uncommitted_changes,
+    switch_github_account,
+    fetch_and_update_branches,
+)
 
 
 def _load_config(config_path: str) -> dict:
@@ -131,6 +137,7 @@ def crawl(
     changed_files: list[str] | None = None,
     repo_name_filter: str | None = None,
     chunks_only: bool = False,
+    fetch: bool = False,
 ) -> dict:
     """
     Main crawl function. Orchestrates all ingestion steps.
@@ -146,6 +153,9 @@ def crawl(
         repo_name_filter: Optional repo name to process. Skips all other repos.
         chunks_only: Skip ChromaDB embedding -- write JSON chunk files only.
             Pair with populate_chromadb.py (branch-delta) to embed cheaply.
+        fetch: Switch GitHub account (config 'github_account', if set) and
+            fetch + fast-forward each repo's configured branches before
+            indexing, so checkouts see current remote state.
 
     Returns:
         Summary dict with counts and timing.
@@ -158,6 +168,15 @@ def crawl(
     if not repos:
         print("ERROR: No repos configured.", file=sys.stderr)
         return {"error": "No repos configured"}
+
+    if fetch:
+        account = config.get("github_account")
+        if account:
+            if switch_github_account(account):
+                print(f"  [>] GitHub account: {account}")
+            else:
+                print(f"  [!] Could not switch GitHub account to '{account}' "
+                      f"-- fetch may fail")
 
     # Initialize indexes
     branch_index = BranchIndex(str(mem_dir / "branch_index.json"))
@@ -188,6 +207,17 @@ def crawl(
 
         # Determine branches to index
         repo_branches = branches or repo_config.get("branches", ["default"])
+
+        # Fetch + fast-forward the branches we are about to index
+        if fetch:
+            fetch_result = fetch_and_update_branches(repo_path, repo_branches)
+            if not fetch_result["fetched"]:
+                print(f"  WARNING: fetch failed for {repo_name} -- "
+                      f"indexing local state")
+            elif fetch_result["failed"]:
+                for fbranch, msg in fetch_result["failed"]:
+                    print(f"  WARNING: {repo_name}/{fbranch} not updated: {msg}")
+
         original_branch = get_current_branch(repo_path)
         # Restore target: branch name, or HEAD hash when detached
         original_ref = original_branch or get_head_hash(repo_path)
@@ -351,6 +381,9 @@ def main():
     parser.add_argument("--chunks-only", action="store_true",
                         help="Write JSON chunk files only, skip ChromaDB embedding "
                              "(embed later via populate_chromadb.py branch-delta)")
+    parser.add_argument("--fetch", action="store_true",
+                        help="Switch GitHub account (config github_account) and "
+                             "fetch + fast-forward branches before indexing")
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose output")
     args = parser.parse_args()
 
@@ -370,6 +403,7 @@ def main():
         incremental=args.incremental,
         verbose=args.verbose,
         chunks_only=args.chunks_only,
+        fetch=args.fetch,
     )
 
     print("\n" + "=" * 60)

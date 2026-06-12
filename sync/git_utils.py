@@ -50,6 +50,57 @@ def fetch(repo_path: str) -> bool:
     return code == 0
 
 
+def switch_github_account(account: str) -> bool:
+    """Switch the active GitHub CLI account (gh auth switch -u <account>).
+
+    Needed before fetching when client repos require a different GitHub
+    identity (git's credential helper follows the active gh account).
+    Returns False when gh is missing or the switch fails.
+    """
+    try:
+        result = subprocess.run(
+            ["gh", "auth", "switch", "-u", account],
+            capture_output=True, text=True, timeout=30,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def fetch_and_update_branches(repo_path: str, branches: list[str]) -> dict:
+    """Fetch origin and bring the given local branches up to date with it.
+
+    For the currently checked-out branch: git pull --ff-only (never
+    clobbers local work).  For other branches: git branch -f <branch>
+    origin/<branch>, which also CREATES missing local branches from
+    origin -- needed for remote-only release branches.
+
+    Returns {"fetched": bool, "updated": [...], "failed": [(branch, msg)]}.
+    """
+    code, _, err = run_git(repo_path, ["fetch", "origin", "--prune"], timeout=120)
+    if code != 0:
+        return {"fetched": False, "updated": [],
+                "failed": [(b, err[:100]) for b in branches]}
+
+    current = get_current_branch(repo_path)
+    updated = []
+    failed = []
+    for branch in branches:
+        if not branch or branch == "default":
+            continue
+        if branch == current:
+            code, _, err = run_git(
+                repo_path, ["pull", "--ff-only", "origin", branch], timeout=60)
+        else:
+            code, _, err = run_git(
+                repo_path, ["branch", "-f", branch, f"origin/{branch}"], timeout=30)
+        if code == 0:
+            updated.append(branch)
+        else:
+            failed.append((branch, err.strip()[:100]))
+    return {"fetched": True, "updated": updated, "failed": failed}
+
+
 def get_head_hash(repo_path: str, branch: Optional[str] = None) -> str:
     """Get the HEAD commit hash for a branch (or current HEAD)."""
     args = ["rev-parse", "HEAD"]

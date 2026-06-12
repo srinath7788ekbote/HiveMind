@@ -13,6 +13,11 @@
 client_name: acme
 display_name: "Acme Corp"
 
+# Optional: GitHub CLI account to switch to before fetching this client's
+# repos (runs: gh auth switch -u <account>). Useful when different clients
+# need different GitHub identities.
+# github_account: my-work-account
+
 repos:
   # ---------------------------------------------------------
   #  CI/CD pipelines (Harness, GitHub Actions, etc.)

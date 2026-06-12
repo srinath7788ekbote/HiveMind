@@ -51,6 +51,50 @@ def discover_clients(project_root: Path | None = None) -> list[str]:
     )
 
 
+def fetch_client_repos(client: str, project_root: Path | None = None) -> None:
+    """Switch GitHub account (if configured) and fetch each repo once.
+
+    Runs BEFORE parallel branch tasks dispatch so concurrent workers never
+    fetch the same repo simultaneously.  Fast-forwards/creates the local
+    branches listed in repos.yaml so branch materialization sees current
+    remote state.
+    """
+    root = project_root or PROJECT_ROOT
+    try:
+        from sync.config_loader import load_client_config
+        config = load_client_config(client, root)
+    except Exception as exc:
+        print(f"  [!] {client}: cannot load config for fetch ({exc})")
+        return
+
+    from sync.git_utils import switch_github_account, fetch_and_update_branches
+
+    account = config.get("github_account")
+    if account:
+        if switch_github_account(account):
+            print(f"  [>] {client}: GitHub account {account}")
+        else:
+            print(f"  [!] {client}: could not switch GitHub account to "
+                  f"'{account}' -- fetch may fail")
+
+    seen_paths = set()
+    for repo in config.get("repos", []):
+        repo_name = repo.get("name", "unknown")
+        repo_path = repo.get("path", "")
+        if not repo_path or repo_path in seen_paths or not Path(repo_path).exists():
+            continue
+        seen_paths.add(repo_path)
+        result = fetch_and_update_branches(repo_path, repo.get("branches") or [])
+        if not result["fetched"]:
+            print(f"  [!] {client}/{repo_name}: fetch failed -- using local state")
+        elif result["failed"]:
+            for branch, msg in result["failed"]:
+                print(f"  [!] {client}/{repo_name}/{branch} not updated: {msg}")
+        else:
+            print(f"  [>] {client}/{repo_name}: fetched, "
+                  f"{len(result['updated'])} branch(es) updated")
+
+
 def get_client_branches(client: str, project_root: Path | None = None) -> list[str]:
     """Return sorted unique branches across all repos in the client's repos.yaml.
 
@@ -145,6 +189,9 @@ def main():
                         help="Verbose output")
     parser.add_argument("--force", action="store_true",
                         help="Force re-index all files")
+    parser.add_argument("--fetch", action="store_true",
+                        help="Switch GitHub account (config github_account) and "
+                             "fetch each repo before indexing")
     args = parser.parse_args()
 
     clients = discover_clients(PROJECT_ROOT)
@@ -152,6 +199,12 @@ def main():
         print("No clients found in clients/ directory.")
         print("Run: make add-client  (or create clients/<name>/repos.yaml)")
         sys.exit(0)
+
+    if args.fetch:
+        print("Fetching repos before indexing...")
+        for client in clients:
+            fetch_client_repos(client, PROJECT_ROOT)
+        print()
 
     tasks = [
         (client, branch)

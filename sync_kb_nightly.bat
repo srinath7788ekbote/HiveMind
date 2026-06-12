@@ -9,6 +9,6 @@ echo [%date% %time%] Switching to DFIN GitHub account >> memory\sync_log.txt 2>&
 gh auth switch -u srinath-ekbote_DFIN >> memory\sync_log.txt 2>&1
 echo [%date% %time%] Rotating branches... >> memory\sync_log.txt 2>&1
 .venv\Scripts\python.exe scripts\rotate_branches.py --client dfin --keep 4 --cleanup >> memory\sync_log.txt 2>&1
-.venv\Scripts\python.exe scripts\sync_kb.py --client dfin --fetch --workers 4 --auto-yes >> memory\sync_log.txt 2>&1
+.venv\Scripts\python.exe scripts\sync_kb.py --fetch --workers 4 --auto-yes >> memory\sync_log.txt 2>&1
 .venv\Scripts\python.exe scripts\hti_index_all.py --workers 4 >> memory\sync_log.txt 2>&1
 echo [%date% %time%] Sync complete >> memory\sync_log.txt 2>&1

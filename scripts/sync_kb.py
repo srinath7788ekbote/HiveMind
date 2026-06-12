@@ -577,6 +577,14 @@ def sync_client(
 
     # Fetch latest from remotes and update local branches if requested
     if fetch:
+        account = config.get("github_account")
+        if account:
+            from sync.git_utils import switch_github_account
+            if switch_github_account(account):
+                print(f"  [>] GitHub account: {account}")
+            else:
+                print(f"  [!] Could not switch GitHub account to '{account}' "
+                      f"-- fetch may fail")
         fetched_repos = set()
         for repo in repos:
             repo_name = repo.get("name", "unknown")
