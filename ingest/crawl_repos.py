@@ -26,7 +26,7 @@ from ingest.extract_relationships import extract_relationships, save_to_graph_db
 from ingest.embed_chunks import embed_repo
 from ingest.branch_indexer import BranchIndex, get_current_branch, get_repo_branches, classify_branch_tier
 from ingest.classify_files import classify_directory, classify_file_list
-from sync.git_utils import get_head_hash
+from sync.git_utils import get_head_hash, checkout_branch, has_uncommitted_changes
 
 
 def _load_config(config_path: str) -> dict:
@@ -186,83 +186,111 @@ def crawl(
         # Determine branches to index
         repo_branches = branches or repo_config.get("branches", ["default"])
         original_branch = get_current_branch(repo_path)
+        # Restore target: branch name, or HEAD hash when detached
+        original_ref = original_branch or get_head_hash(repo_path)
+        repo_dirty = has_uncommitted_changes(repo_path)
+        checked_out = original_branch
+        switched = False
 
-        for branch in repo_branches:
-            if verbose:
-                print(f"    Branch: {branch}")
+        try:
+            for branch in repo_branches:
+                if verbose:
+                    print(f"    Branch: {branch}")
 
-            # Build absolute paths for changed files if provided
-            abs_changed = None
-            if changed_files:
-                abs_changed = []
-                for f in changed_files:
-                    fp = Path(repo_path) / f
-                    if fp.exists():
-                        abs_changed.append(str(fp))
-                if verbose and abs_changed:
-                    print(f"      (incremental: {len(abs_changed)} changed files)")
+                # --- Make the working tree match the branch being indexed.
+                #     Without this, every branch would index the currently
+                #     checked-out branch's files under a wrong branch label. ---
+                target = branch if branch not in ("default", "") else original_branch
+                if target and target != checked_out:
+                    if repo_dirty:
+                        print(f"      WARNING: {repo_name} has uncommitted changes -- "
+                              f"cannot checkout '{target}', skipping branch '{branch}'")
+                        continue
+                    if not checkout_branch(repo_path, target):
+                        print(f"      WARNING: checkout of '{target}' failed in "
+                              f"{repo_name} -- skipping branch '{branch}'")
+                        continue
+                    checked_out = target
+                    switched = True
 
-            # Classify files — fast path when changed_files is provided
-            if verbose:
-                print(f"      [1/3] Classifying files...", end="", flush=True)
-            if abs_changed:
-                classifications = classify_file_list(abs_changed, repo_path)
-            else:
-                classifications = classify_directory(repo_path, repo_path)
-            total_files += len(classifications)
-            if verbose:
-                print(f" {len(classifications)} files")
+                # Build absolute paths for changed files if provided
+                abs_changed = None
+                if changed_files:
+                    abs_changed = []
+                    for f in changed_files:
+                        fp = Path(repo_path) / f
+                        if fp.exists():
+                            abs_changed.append(str(fp))
+                    if verbose and abs_changed:
+                        print(f"      (incremental: {len(abs_changed)} changed files)")
 
-            # Extract relationships — only from changed files when available
-            if verbose:
-                print(f"      [2/3] Extracting relationships...", end="", flush=True)
-            if abs_changed and len(abs_changed) < 200:
-                # For small change sets, extract from changed files only
-                # (existing edges from unchanged files are already in graph DB)
-                edges = extract_relationships(repo_path, file_classifications=classifications)
-            else:
-                edges = extract_relationships(repo_path)
-            for edge in edges:
-                edge["branch"] = branch
-            total_edges += len(edges)
-            if verbose:
-                print(f" {len(edges)} edges")
+                # Classify files — fast path when changed_files is provided
+                if verbose:
+                    print(f"      [1/3] Classifying files...", end="", flush=True)
+                if abs_changed:
+                    classifications = classify_file_list(abs_changed, repo_path)
+                else:
+                    classifications = classify_directory(repo_path, repo_path)
+                total_files += len(classifications)
+                if verbose:
+                    print(f" {len(classifications)} files")
 
-            # Save edges to graph DB
-            save_to_graph_db(edges, graph_db_path)
+                # Extract relationships — only from changed files when available
+                if verbose:
+                    print(f"      [2/3] Extracting relationships...", end="", flush=True)
+                if abs_changed and len(abs_changed) < 200:
+                    # For small change sets, extract from changed files only
+                    # (existing edges from unchanged files are already in graph DB)
+                    edges = extract_relationships(repo_path, file_classifications=classifications)
+                else:
+                    edges = extract_relationships(repo_path)
+                for edge in edges:
+                    edge["branch"] = branch
+                total_edges += len(edges)
+                if verbose:
+                    print(f" {len(edges)} edges")
 
-            # Embed chunks — mtime-based skip handles incremental automatically
-            if verbose:
-                print(f"      [3/3] Embedding chunks...", flush=True)
-            result = embed_repo(
-                repo_path=repo_path,
-                memory_dir=str(mem_dir),
-                branch=branch,
-                collection_name=f"{repo_name}_{branch}",
-                verbose=verbose,
-            )
-            total_chunks += result.get("chunk_count", 0)
+                # Save edges to graph DB
+                save_to_graph_db(edges, graph_db_path)
 
-            if verbose:
-                skipped = result.get("skipped_files", 0)
-                embedded = result.get("file_count", 0)
-                chunks = result.get("chunk_count", 0)
-                print(f"      Done: {chunks} chunks from {embedded} files ({skipped} unchanged skipped)")
+                # Embed chunks — mtime-based skip handles incremental automatically
+                if verbose:
+                    print(f"      [3/3] Embedding chunks...", flush=True)
+                result = embed_repo(
+                    repo_path=repo_path,
+                    memory_dir=str(mem_dir),
+                    branch=branch,
+                    collection_name=f"{repo_name}_{branch}",
+                    verbose=verbose,
+                )
+                total_chunks += result.get("chunk_count", 0)
 
-            # Mark branch as indexed with commit hash for incremental sync
-            commit_hash = get_head_hash(repo_path, branch)
-            branch_index.mark_indexed(repo_name, branch, commit_hash)
+                if verbose:
+                    skipped = result.get("skipped_files", 0)
+                    embedded = result.get("file_count", 0)
+                    chunks = result.get("chunk_count", 0)
+                    print(f"      Done: {chunks} chunks from {embedded} files ({skipped} unchanged skipped)")
 
-            # Collect entities
-            for clf in classifications:
-                if clf["classification"] not in ("skip", "unknown"):
-                    all_entities.append({
-                        "name": Path(clf["relative_path"]).stem,
-                        "type": clf["classification"],
-                        "file": clf["relative_path"],
-                        "repo": repo_name,
-                        "branch": branch,
-                    })
+                # Mark branch as indexed with commit hash for incremental sync
+                commit_hash = get_head_hash(repo_path, branch)
+                branch_index.mark_indexed(repo_name, branch, commit_hash)
+
+                # Collect entities
+                for clf in classifications:
+                    if clf["classification"] not in ("skip", "unknown"):
+                        all_entities.append({
+                            "name": Path(clf["relative_path"]).stem,
+                            "type": clf["classification"],
+                            "file": clf["relative_path"],
+                            "repo": repo_name,
+                            "branch": branch,
+                        })
+        finally:
+            # Always restore the branch that was checked out before the crawl
+            if switched and original_ref and checked_out != original_ref:
+                if not checkout_branch(repo_path, original_ref):
+                    print(f"      WARNING: could not restore original branch "
+                          f"'{original_ref}' in {repo_name}")
 
         repos_processed += 1
 
