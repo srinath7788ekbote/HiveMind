@@ -367,6 +367,12 @@ benchmark:
 benchmark-v1:
 	@.venv\Scripts\python benchmarks\run_benchmark.py --version v1 --verbose
 
+# GAIL (dfin_gail_ai) benchmark — 30 questions from the 5 gail repos
+benchmark-gail:
+	@.venv\Scripts\python benchmarks\run_benchmark.py --version gail --verbose --output benchmarks\results_gail.md
+	@echo.
+	@echo  Report saved to benchmarks\results_gail.md
+
 benchmark-quick:
 	@.venv\Scripts\python benchmarks\run_benchmark.py --version v2 --verbose --category A
 

@@ -234,8 +234,8 @@ Examples:
         """,
     )
     parser.add_argument(
-        "--version", choices=["v1", "v2"], default="v2",
-        help="Question set to use: v1 (original) or v2 (hard) — default: v2",
+        "--version", choices=["v1", "v2", "gail"], default="v2",
+        help="Question set: v1 (original), v2 (hard, dfin), gail (dfin_gail_ai) — default: v2",
     )
     parser.add_argument(
         "--client", default=None,
@@ -269,6 +269,13 @@ Examples:
         from benchmarks.questions_v1 import (
             BENCHMARK_QUESTIONS, get_questions_by_category, get_question_by_id,
         )
+    elif args.version == "gail":
+        from benchmarks.questions_gail import (
+            BENCHMARK_QUESTIONS, get_questions_by_category, get_question_by_id,
+        )
+        # gail questions target the dfin_gail_ai client by default
+        if not args.client:
+            args.client = "dfin_gail_ai"
     else:
         from benchmarks.questions_v2 import (
             BENCHMARK_QUESTIONS, get_questions_by_category, get_question_by_id,
