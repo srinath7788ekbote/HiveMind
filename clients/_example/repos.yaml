@@ -18,6 +18,29 @@ display_name: "Acme Corp"
 # need different GitHub identities.
 # github_account: my-work-account
 
+# Shared branch list — applied to every repo that does NOT pin its own
+# `branches`. Put `main` + your tracked release_YY_N branches here once; a
+# repo whose default_branch is not 'main' (e.g. develop) gets 'main' swapped
+# for its default when it inherits this list. rotate_branches.py edits this
+# list automatically after a release cut (see rotate_keep below), so prefer
+# shared_branches over per-repo `branches` to get auto-rotation for free.
+shared_branches:
+  - main
+  - release_26_3
+
+# How many release branches to keep when rotate_branches.py runs. After a
+# release cut it auto-adds the newest and drops the oldest beyond this count.
+# Omit to use the script default (4). `make rotate-branches` (no CLIENT)
+# rotates ALL clients, so a new client added here is picked up automatically.
+rotate_keep: 4
+
+# Branch overlay dedup: non-default branch collections store ONLY the chunks of
+# files that diverge from the default branch (identical chunks are copied from
+# the default collection, no re-embedding). Queries transparently merge overlay
+# + default. Honored automatically by every populate path -- no flag needed.
+# Set false to store full per-branch collections instead.
+dedup_branches: true
+
 repos:
   # ---------------------------------------------------------
   #  CI/CD pipelines (Harness, GitHub Actions, etc.)
@@ -26,11 +49,8 @@ repos:
     path: "C:\\Repos\\acme-harness-pipelines"
     type: cicd
     platform: harness
-    branches:
-      - main
-      - develop
-      - release_26_3
-    description: "Harness CI/CD pipeline definitions"
+    default_branch: main
+    description: "Harness CI/CD pipeline definitions"  # inherits shared_branches
 
   # ---------------------------------------------------------
   #  Infrastructure-as-Code (Terraform, Bicep, etc.)
@@ -39,7 +59,8 @@ repos:
     path: "C:\\Repos\\acme-terraform"
     type: infrastructure
     platform: terraform
-    branches:
+    default_branch: main
+    branches:  # pin explicit branches to OPT OUT of shared rotation
       - main
     description: "Terraform infrastructure layers"
 
@@ -50,7 +71,8 @@ repos:
     path: "C:\\Repos\\acme-helm-charts"
     type: mixed
     platform: helm
-    branches:
+    default_branch: main
+    branches:  # only has main
       - main
     description: "Helm charts and deployment artifacts"
 
@@ -61,12 +83,20 @@ repos:
     path: "C:\\Repos\\acme-monitoring"
     type: monitoring
     platform: mixed
-    branches:
+    default_branch: main
+    branches:  # only has main
       - main
     description: "Monitoring dashboards, alerts, runbooks"
 
 # Default branch used when no branch is specified in a query
 default_branch: main
+
+# Optional: branch overlay dedup. When true, non-default branch ChromaDB
+# collections store only chunks from files that diverge from the default
+# branch; queries transparently merge overlay + base. Saves ~95%+ vector
+# storage for release branches. Rollback: remove the flag and run
+# `make rebuild-branches CLIENT=<client>`.
+# dedup_branches: true
 
 # Sync settings — controls the background watcher
 sync:

@@ -360,6 +360,93 @@ class TestAddClientPathValidation(unittest.TestCase):
         self.assertEqual(platform, "unknown")
 
 
+class TestAddClientYamlFormat(unittest.TestCase):
+    """build_repos_yaml produces the rotatable shared_branches format."""
+
+    def setUp(self):
+        self.test_dir = Path(tempfile.mkdtemp(prefix="hivemind_test_"))
+
+    def tearDown(self):
+        shutil.rmtree(str(self.test_dir), ignore_errors=True)
+
+    def _build(self, **overrides):
+        from scripts.add_client import build_repos_yaml
+        kwargs = dict(
+            client_name="acme",
+            display_name="Acme Corp",
+            repos=[
+                {"name": "svc", "path": "C:\\Repos\\svc", "type": "mixed",
+                 "platform": "helm", "default_branch": "develop",
+                 "branches": None, "description": "services"},
+                {"name": "tf", "path": "C:\\Repos\\tf", "type": "infrastructure",
+                 "platform": "terraform", "default_branch": "main",
+                 "branches": ["main"]},
+            ],
+            shared_branches=["main", "release_26_8"],
+            rotate_keep=2,
+            default_branch="develop",
+            github_account="acme-bot",
+        )
+        kwargs.update(overrides)
+        return build_repos_yaml(**kwargs)
+
+    def _load(self, text):
+        import yaml
+        # Write to a temp client dir and load via the real config loader so
+        # we exercise shared_branches inheritance exactly as production does.
+        client_dir = self.test_dir / "clients" / "acme"
+        client_dir.mkdir(parents=True, exist_ok=True)
+        (client_dir / "repos.yaml").write_text(text, encoding="utf-8")
+        from sync.config_loader import load_client_config
+        return yaml.safe_load(text), load_client_config("acme", self.test_dir)
+
+    def test_emits_shared_branches_and_rotate_keep(self):
+        text = self._build()
+        raw, _ = self._load(text)
+        self.assertEqual(raw["shared_branches"], ["main", "release_26_8"])
+        self.assertEqual(raw["rotate_keep"], 2)
+        self.assertEqual(raw["github_account"], "acme-bot")
+
+    def test_dedup_branches_on_by_default(self):
+        raw, _ = self._load(self._build())
+        self.assertIs(raw["dedup_branches"], True)
+
+    def test_dedup_branches_can_be_disabled(self):
+        raw, _ = self._load(self._build(dedup_branches=False))
+        self.assertIs(raw["dedup_branches"], False)
+
+    def test_inheriting_repo_resolves_with_default_swap(self):
+        """A repo with no pinned branches inherits shared, main->develop."""
+        _, cfg = self._load(self._build())
+        svc = next(r for r in cfg["repos"] if r["name"] == "svc")
+        self.assertEqual(svc["branches"], ["develop", "release_26_8"])
+
+    def test_pinned_repo_keeps_its_own_branches(self):
+        _, cfg = self._load(self._build())
+        tf = next(r for r in cfg["repos"] if r["name"] == "tf")
+        self.assertEqual(tf["branches"], ["main"])
+
+    def test_generated_config_is_rotatable(self):
+        """resolve_keep reads the wizard's rotate_keep; rotation won't bail."""
+        from scripts.rotate_branches import resolve_keep, _get_repos_using_shared
+        raw, _ = self._load(self._build())
+        self.assertIsNotNone(raw.get("shared_branches"))
+        self.assertEqual(resolve_keep(raw, None), 2)
+        # The inheriting repo is a valid discovery repo for rotation
+        names = [r["name"] for r in _get_repos_using_shared(raw)]
+        self.assertIn("svc", names)
+        self.assertNotIn("tf", names)
+
+    def test_github_account_omitted_when_blank(self):
+        text = self._build(github_account="")
+        self.assertNotIn("github_account", text)
+
+    def test_no_shared_branches_block_when_empty(self):
+        text = self._build(shared_branches=[])
+        self.assertNotIn("shared_branches:", text)
+        self.assertNotIn("rotate_keep:", text)
+
+
 class TestPopulateChromaDBLockCheck(unittest.TestCase):
     """Test _is_db_locked helper."""
 

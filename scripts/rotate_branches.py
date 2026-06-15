@@ -5,11 +5,18 @@ Discovers the latest N release branches from git remotes, updates
 shared_branches in repos.yaml, and optionally cleans up stale data
 for branches that got rotated out.
 
+The number of release branches to keep is resolved per client:
+  1. an explicit --keep on the CLI (manual override), else
+  2. the client's `rotate_keep` value in repos.yaml, else
+  3. DEFAULT_KEEP.
+
 Usage:
+    python scripts/rotate_branches.py --client dfin            # keep from config
     python scripts/rotate_branches.py --client dfin --keep 4
-    python scripts/rotate_branches.py --client dfin --keep 4 --cleanup
-    python scripts/rotate_branches.py --client dfin --keep 4 --dry-run
-    python scripts/rotate_branches.py --client dfin --keep 4 --repo dfin-harness-pipelines
+    python scripts/rotate_branches.py --client dfin --cleanup
+    python scripts/rotate_branches.py --client dfin --dry-run
+    python scripts/rotate_branches.py --client dfin --repo dfin-harness-pipelines
+    python scripts/rotate_branches.py --all-clients --cleanup  # every discovered client
 """
 
 import argparse
@@ -24,6 +31,43 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 PREFIX = "[rotate_branches]"
+
+# Release branches to keep when a client doesn't set rotate_keep in repos.yaml
+# and no --keep is given on the CLI.
+DEFAULT_KEEP = 4
+
+
+# ---------------------------------------------------------------------------
+# Client discovery + per-client keep resolution
+# ---------------------------------------------------------------------------
+
+def discover_clients(project_root: Path | None = None) -> list[str]:
+    """Return sorted client names that have a repos.yaml (skip _-prefixed)."""
+    root = project_root or PROJECT_ROOT
+    clients_dir = root / "clients"
+    if not clients_dir.exists():
+        return []
+    return sorted(
+        d.name
+        for d in clients_dir.iterdir()
+        if d.is_dir()
+        and not d.name.startswith("_")
+        and (d / "repos.yaml").exists()
+    )
+
+
+def resolve_keep(config: dict, cli_keep: int | None) -> int:
+    """Resolve how many release branches to keep for a client.
+
+    Precedence: explicit --keep (manual override) > client `rotate_keep` in
+    repos.yaml > DEFAULT_KEEP.
+    """
+    if cli_keep is not None:
+        return cli_keep
+    cfg_keep = config.get("rotate_keep")
+    if isinstance(cfg_keep, int) and cfg_keep > 0:
+        return cfg_keep
+    return DEFAULT_KEEP
 
 
 # ---------------------------------------------------------------------------
@@ -177,6 +221,7 @@ def cleanup_branch(client: str, branch: str, repos: list[dict],
         "sync_state_keys": 0,
         "chunk_files": 0,
         "chromadb_collections": 0,
+        "manifest_files": 0,
         "embed_state_files": 0,
         "hti_skeletons": 0,
         "hti_nodes": 0,
@@ -205,6 +250,7 @@ def cleanup_branch(client: str, branch: str, repos: list[dict],
             pass
 
     # 2. Chunk JSON files — delete memory/<client>/vectors/<repo>_<branch>.json
+    #    plus the overlay manifest sidecar (<repo>_<branch>.manifest.json)
     if vectors_dir.exists():
         for repo_name in repo_names:
             chunk_file = vectors_dir / f"{repo_name}_{branch}.json"
@@ -212,6 +258,11 @@ def cleanup_branch(client: str, branch: str, repos: list[dict],
                 summary["chunk_files"] += 1
                 if not dry_run:
                     chunk_file.unlink()
+            manifest_file = vectors_dir / f"{repo_name}_{branch}.manifest.json"
+            if manifest_file.exists():
+                summary["manifest_files"] += 1
+                if not dry_run:
+                    manifest_file.unlink()
 
     # 3. ChromaDB collections — delete collection named "<repo>_<branch>"
     if vectors_dir.exists():
@@ -295,22 +346,29 @@ def cleanup_branch(client: str, branch: str, repos: list[dict],
 # Main
 # ---------------------------------------------------------------------------
 
-def rotate(client: str, keep: int, *,
+def rotate(client: str, keep: int | None = None, *,
            cleanup: bool = False,
            dry_run: bool = False,
            repo_name: str | None = None,
            project_root: Path | None = None) -> int:
-    """Run the branch rotation. Returns exit code (0=ok, 1=error)."""
+    """Run the branch rotation. Returns exit code (0=ok, 1=error).
+
+    keep=None resolves the count from the client's repos.yaml (`rotate_keep`)
+    or DEFAULT_KEEP; an explicit value overrides config.
+    """
     root = project_root or PROJECT_ROOT
     tag = "[DRY RUN] " if dry_run else ""
 
     print(f"{PREFIX} Client: {client}")
 
     config = _load_config(client, root)
+    keep = resolve_keep(config, keep)
+    print(f"{PREFIX} Keep: {keep} release branch(es)")
     shared = config.get("shared_branches")
     if not shared:
-        print(f"{PREFIX} ERROR: shared_branches not found in config, cannot rotate")
-        return 1
+        print(f"{PREFIX} [!] shared_branches not found in config -- skipping "
+              f"(this client uses the legacy per-repo branches format)")
+        return 0
 
     # Pick discovery repo
     disco_repo = _get_discovery_repo(config, repo_name)
@@ -386,6 +444,9 @@ def rotate(client: str, keep: int, *,
             if summary["chromadb_collections"]:
                 print(f"{PREFIX} {tag}Cleanup: deleted {summary['chromadb_collections']} "
                       f"ChromaDB collections for {branch}")
+            if summary["manifest_files"]:
+                print(f"{PREFIX} {tag}Cleanup: deleted {summary['manifest_files']} "
+                      f"overlay manifest(s) for {branch}")
             if summary["embed_state_files"]:
                 print(f"{PREFIX} {tag}Cleanup: deleted {summary['embed_state_files']} "
                       f"embed_state files for {branch}")
@@ -401,13 +462,48 @@ def rotate(client: str, keep: int, *,
     return 0
 
 
+def rotate_all_clients(keep: int | None = None, *,
+                       cleanup: bool = False,
+                       dry_run: bool = False,
+                       project_root: Path | None = None) -> int:
+    """Rotate every discovered client. Returns 0 if none errored.
+
+    Each client resolves its own keep (per-client `rotate_keep` unless --keep
+    overrides). New clients are picked up automatically as long as they have a
+    clients/<name>/repos.yaml; legacy-format clients (no shared_branches) are
+    skipped with a notice rather than failing the run.
+    """
+    root = project_root or PROJECT_ROOT
+    clients = discover_clients(root)
+    if not clients:
+        print(f"{PREFIX} No clients discovered under clients/")
+        return 0
+
+    print(f"{PREFIX} Discovered clients: {', '.join(clients)}")
+    worst = 0
+    for client in clients:
+        print(f"{PREFIX} {'-' * 50}")
+        try:
+            code = rotate(client, keep, cleanup=cleanup, dry_run=dry_run,
+                          project_root=root)
+        except Exception as exc:
+            print(f"{PREFIX} ERROR: {client} rotation failed "
+                  f"({type(exc).__name__}: {str(exc)[:120]}) -- continuing")
+            code = 1
+        worst = max(worst, code)
+    return worst
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Automatic branch rotation for HiveMind KB",
     )
-    parser.add_argument("--client", required=True, help="Client name (e.g., dfin)")
-    parser.add_argument("--keep", required=True, type=int,
-                        help="Number of release branches to keep")
+    parser.add_argument("--client", default=None, help="Client name (e.g., dfin)")
+    parser.add_argument("--all-clients", action="store_true",
+                        help="Rotate every discovered client (auto-detects new ones)")
+    parser.add_argument("--keep", type=int, default=None,
+                        help="Release branches to keep (default: per-client rotate_keep, "
+                             f"else {DEFAULT_KEEP})")
     parser.add_argument("--cleanup", action="store_true",
                         help="Delete stale data for removed branches")
     parser.add_argument("--dry-run", action="store_true",
@@ -415,6 +511,18 @@ def main():
     parser.add_argument("--repo", default=None,
                         help="Repo to use for branch discovery (default: first shared repo)")
     args = parser.parse_args()
+
+    if not args.client and not args.all_clients:
+        parser.error("provide --client <name> or --all-clients")
+    if args.client and args.all_clients:
+        parser.error("--client and --all-clients are mutually exclusive")
+
+    if args.all_clients:
+        sys.exit(rotate_all_clients(
+            keep=args.keep,
+            cleanup=args.cleanup,
+            dry_run=args.dry_run,
+        ))
 
     sys.exit(rotate(
         client=args.client,

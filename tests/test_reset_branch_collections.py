@@ -93,19 +93,22 @@ class TestResetCollection:
 
         deleted = reset_collection("c1", "services_release_26_6", project, db)
 
-        assert deleted == {"json": True, "state": True, "chroma": True, "hti": False}
+        assert deleted == {"json": True, "state": True, "chroma": True,
+                           "manifest": False, "hti": False}
         assert not (project / "memory" / "c1" / "vectors" / "services_release_26_6.json").exists()
         assert not (project / "memory" / "c1" / "embed_state_services_release_26_6.json").exists()
         assert db.deleted == ["services_release_26_6"]
 
     def test_missing_artifacts_reported_false(self, project):
         deleted = reset_collection("c1", "missing_collection", project, FakeDB())
-        assert deleted == {"json": False, "state": False, "chroma": False, "hti": False}
+        assert deleted == {"json": False, "state": False, "chroma": False,
+                           "manifest": False, "hti": False}
 
     def test_no_db_skips_chroma(self, project):
         _seed_collection_files(project, "services_release_26_6")
         deleted = reset_collection("c1", "services_release_26_6", project, db=None)
-        assert deleted == {"json": True, "state": True, "chroma": False, "hti": False}
+        assert deleted == {"json": True, "state": True, "chroma": False,
+                           "manifest": False, "hti": False}
 
     def test_hti_rows_purged_for_repo_branch(self, project):
         """HTI skeletons + nodes for the reset branch are deleted; other branches kept."""

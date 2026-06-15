@@ -582,6 +582,23 @@ make sync
 
 Sync detects new branches on remote and asks if you want to add them. Answer `y` to add and index the new branch. Takes \~30 minutes for one new branch.
 
+### Automatic branch rotation (after a release cut)
+
+The nightly job (`sync_kb_nightly.bat`) runs branch rotation for **every** client before syncing, so a release cut is picked up without manual edits:
+
+```Shell
+make rotate-branches                 # all discovered clients (uses per-client rotate_keep)
+make rotate-branches CLIENT=dfin     # one client
+make rotate-branches CLIENT=dfin KEEP=4   # override the keep count for this run
+```
+
+Rotation reads each client's remotes, keeps the newest `rotate_keep` release branches (set per client in `repos.yaml`; defaults to 4), updates `shared_branches`, and with `--cleanup` deletes the data for branches that aged out. Requirements and notes:
+
+* The client must use the **`shared_branches`** format (a top-level list + repos that inherit it). Clients still on the legacy per-repo `branches` format are skipped with a notice — convert them by moving the shared release branches into a `shared_branches` block and adding `default_branch` per repo (a repo whose default isn't `main`, e.g. `develop`, gets `main` swapped for its default when inheriting).
+* New clients are auto-detected: any `clients/<name>/repos.yaml` with `shared_branches` is rotated automatically — no nightly edit needed.
+* Pin `branches:` on a repo to opt it out of rotation (e.g. repos that only track `main`).
+* Preview first with `--dry-run`: `python scripts/rotate_branches.py --all-clients --cleanup --dry-run`.
+
 ***
 
 ## Keeping the KB Updated
@@ -613,6 +630,51 @@ Result fields: `rrf_score` (fusion confidence — high when both methods agree),
 Both search backends are always used together. ChromaDB is better at understanding synonyms and related concepts (e.g., searching "memory limits" also finds "resource requests"). BM25 is better for exact matches.
 
 Run `make chromadb CLIENT=x` once to populate ChromaDB from existing JSON data. After that, `make sync` keeps both in sync.
+
+### Branch overlay dedup
+
+Release branches usually share 95%+ of their content with the default branch, yet a full per-branch ChromaDB collection stores a complete copy. With branch overlay dedup, non-default branch collections store **only the chunks of files that diverge** from the default branch; identical chunks are copied (not re-embedded) and queries transparently merge the overlay with the default-branch collection for everything else. JSON chunk files and BM25 are unaffected (they stay full per branch and remain the rebuildable source of truth).
+
+This is **on by default** for dfin and dfin_gail_ai (`dedup_branches: true` in their `repos.yaml`) and is defaulted on by the add-client wizard, so new clients get it automatically. Once the flag is set, **every** re-embed path honors it without any extra flag — `make chromadb`, `make rebuild-branches`, `make crawl`, and `make sync`/`make full-sync` all build overlays directly rather than full collections.
+
+**Enabling for a client that doesn't have it** — add to its `repos.yaml` and repopulate:
+
+```yaml
+dedup_branches: true
+```
+
+```
+make chromadb CLIENT=<client>
+```
+
+(A one-time `make chromadb` after enabling converts existing full release collections into overlays — fast, since identical chunks are copied from the base, not re-embedded.)
+
+**Legacy collections need a one-time restamp.** Overlay (and the delta copy) only engages when the repo's *default* collection carries the current `embedding_model` stamp and per-chunk `content_hash`. Collections embedded before stamping existed carry neither, so populate falls back to a full re-embed of their release branches (you'll see `embedding model stamp mismatch ... (source=None)` warnings). Fix it without re-embedding:
+
+```
+make restamp CLIENT=<client>                              # all collections for the client
+python scripts/populate_chromadb.py --client <client> --restamp --collections <name> ...   # specific ones
+```
+
+`restamp` pages through each unstamped collection and writes `embedding_model` + `content_hash` onto the existing records **in place** (ChromaDB metadata update — embeddings are never recomputed), so it finishes in minutes even for a 400k-chunk collection. It only touches collections whose stamp is missing; a collection stamped with a genuinely *different* model is left alone (re-embed that one instead). After restamping the defaults, `make rebuild-branches` / `make chromadb` build true overlays for every release branch.
+
+Each non-default collection gets a sidecar manifest at `memory/<client>/vectors/<repo>_<branch>.manifest.json` recording its base collection, the shadowed (divergent/deleted) files, and a base fingerprint. Populate recomputes overlay membership on every run, so base drift (the default branch moving ahead nightly) is handled automatically — an unchanged base is a cheap fingerprint-match skip.
+
+**Verifying:**
+
+```
+python scripts/populate_chromadb.py --client <client> --verify
+```
+
+Overlay collections report `[OK] OVERLAY` with a `N own + M via <base>` breakdown. `[!] STALE` means the base changed since the overlay was built — run populate again. In query results, content served from the base for a branch query carries `inherited_from` and a citation like `branch: release_26_6 (shared with develop)`.
+
+**Rolling back** — remove the flag (or pass `--no-dedup-branches`) and rebuild:
+
+```
+make rebuild-branches CLIENT=<client>
+```
+
+This deletes the manifests and restores full branch collections from the retained JSON via delta-copy (minutes, not hours). A plain `make chromadb` with the flag off also rebuilds overlays back into full collections.
 
 ***
 

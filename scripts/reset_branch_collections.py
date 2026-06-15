@@ -3,6 +3,7 @@ Reset (delete) branch collections for a client so they can be rebuilt.
 
 For each <repo>_<branch> collection this removes:
   - memory/<client>/vectors/<collection>.json     (chunk JSON)
+  - memory/<client>/vectors/<collection>.manifest.json (overlay manifest)
   - memory/<client>/embed_state_<collection>.json (mtime checkpoint)
   - the ChromaDB collection inside memory/<client>/vectors/
   - the repo/branch rows in memory/<client>/hti.sqlite (skeletons + nodes)
@@ -102,16 +103,24 @@ def reset_collection(client: str, collection_name: str,
 
     repo/branch enable the HTI purge; without them only the embedding
     artifacts are removed.  Returns {"json": bool, "state": bool,
-    "chroma": bool, "hti": bool} -- True where something was deleted.
+    "chroma": bool, "manifest": bool, "hti": bool} -- True where
+    something was deleted.
     """
     root = project_root or PROJECT_ROOT
     mem = root / "memory" / client
-    deleted = {"json": False, "state": False, "chroma": False, "hti": False}
+    deleted = {"json": False, "state": False, "chroma": False,
+               "manifest": False, "hti": False}
 
     json_file = mem / "vectors" / f"{collection_name}.json"
     if json_file.exists():
         json_file.unlink()
         deleted["json"] = True
+
+    # Overlay manifest sidecar -- without it the (rebuilt) collection is
+    # treated as a plain full collection, which makes reset + populate
+    # with dedup off the one-command rollback for overlay storage
+    from ingest.overlay_manifest import delete_manifest
+    deleted["manifest"] = delete_manifest(mem / "vectors", collection_name)
 
     state_file = mem / f"embed_state_{collection_name}.json"
     if state_file.exists():

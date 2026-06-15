@@ -9,12 +9,16 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from scripts.rotate_branches import (
+    DEFAULT_KEEP,
     parse_release_version,
     sort_releases,
+    discover_clients,
     discover_remote_releases,
     update_shared_branches_yaml,
     cleanup_branch,
+    resolve_keep,
     rotate,
+    rotate_all_clients,
     _get_discovery_repo,
     _get_repos_using_shared,
 )
@@ -391,3 +395,160 @@ class TestYamlCommentsPreserved:
         # Old branches gone
         assert "release_26_3" not in updated
         assert "release_26_4" not in updated
+
+
+# ---------------------------------------------------------------------------
+# 11. Per-client keep resolution (rotate_keep)
+# ---------------------------------------------------------------------------
+
+class TestResolveKeep:
+    def test_cli_keep_overrides_config(self):
+        assert resolve_keep({"rotate_keep": 2}, 5) == 5
+
+    def test_config_keep_used_when_no_cli(self):
+        assert resolve_keep({"rotate_keep": 2}, None) == 2
+
+    def test_default_when_neither_set(self):
+        assert resolve_keep({}, None) == DEFAULT_KEEP
+
+    def test_invalid_config_keep_falls_back_to_default(self):
+        assert resolve_keep({"rotate_keep": 0}, None) == DEFAULT_KEEP
+        assert resolve_keep({"rotate_keep": "four"}, None) == DEFAULT_KEEP
+
+    def test_rotate_reads_config_keep(self, tmp_client, capsys):
+        """rotate(keep=None) uses the client's rotate_keep, not DEFAULT_KEEP."""
+        config_path = tmp_client / "clients" / "test" / "repos.yaml"
+        config_path.write_text(
+            config_path.read_text() + "\nrotate_keep: 2\n", encoding="utf-8")
+
+        # Remote has 26_4..26_7; keep=2 should retain only the newest two
+        ls_output = _make_git_ls_remote_output(
+            ["release_26_4", "release_26_5", "release_26_6", "release_26_7"])
+        with patch("scripts.rotate_branches.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout=ls_output)
+            code = rotate("test", keep=None, project_root=tmp_client)
+
+        assert code == 0
+        assert "Keep: 2 release branch(es)" in capsys.readouterr().out
+        yaml_text = config_path.read_text()
+        assert "release_26_7" in yaml_text
+        assert "release_26_6" in yaml_text
+        assert "release_26_5" not in yaml_text
+        assert "release_26_4" not in yaml_text
+
+
+# ---------------------------------------------------------------------------
+# 12. Legacy-format clients skip gracefully (no shared_branches)
+# ---------------------------------------------------------------------------
+
+class TestLegacyFormatSkipped:
+    def test_missing_shared_branches_skips_not_errors(self, tmp_path, capsys):
+        client_dir = tmp_path / "clients" / "legacy"
+        client_dir.mkdir(parents=True)
+        (client_dir / "repos.yaml").write_text(
+            "client_name: legacy\n"
+            "repos:\n"
+            "  - name: r1\n"
+            "    branches:\n"
+            "      - main\n"
+            "default_branch: main\n",
+            encoding="utf-8",
+        )
+        code = rotate("legacy", project_root=tmp_path)
+        assert code == 0  # skip, do not fail the run
+        assert "shared_branches not found" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# 13. --all-clients auto-discovery
+# ---------------------------------------------------------------------------
+
+class TestAllClients:
+    def _make_client(self, root, name, shared, *, rotate_keep=None):
+        client_dir = root / "clients" / name
+        client_dir.mkdir(parents=True)
+        lines = [f"client_name: {name}"]
+        if shared is not None:
+            lines.append("shared_branches:")
+            lines.extend(f"  - {b}" for b in shared)
+        if rotate_keep is not None:
+            lines.append(f"rotate_keep: {rotate_keep}")
+        lines += ["repos:",
+                  "  - name: r1",
+                  f'    path: "C:\\\\fake\\\\{name}-r1"',
+                  "default_branch: main"]
+        (client_dir / "repos.yaml").write_text("\n".join(lines) + "\n",
+                                               encoding="utf-8")
+        (root / "memory" / name / "vectors").mkdir(parents=True)
+
+    def test_discover_clients_skips_underscore_and_missing(self, tmp_path):
+        self._make_client(tmp_path, "alpha", ["main", "release_26_1"])
+        self._make_client(tmp_path, "beta", ["main", "release_26_1"])
+        # _template has repos.yaml but is underscore-prefixed
+        (tmp_path / "clients" / "_template").mkdir(parents=True)
+        (tmp_path / "clients" / "_template" / "repos.yaml").write_text("x: 1")
+        # gamma has a dir but NO repos.yaml
+        (tmp_path / "clients" / "gamma").mkdir(parents=True)
+
+        assert discover_clients(tmp_path) == ["alpha", "beta"]
+
+    def test_rotates_each_client_with_own_keep(self, tmp_path):
+        self._make_client(tmp_path, "alpha", ["main", "release_26_5"], rotate_keep=4)
+        self._make_client(tmp_path, "beta", ["main", "release_26_5"], rotate_keep=2)
+
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            # Identify which client's repo path is being queried
+            cwd = kwargs.get("cwd", "")
+            name = "alpha" if "alpha" in str(cwd) else "beta"
+            seen[name] = True
+            return MagicMock(
+                returncode=0,
+                stdout=_make_git_ls_remote_output(
+                    ["release_26_4", "release_26_5", "release_26_6",
+                     "release_26_7", "release_26_8"]),
+            )
+
+        with patch("scripts.rotate_branches.subprocess.run", side_effect=fake_run):
+            code = rotate_all_clients(project_root=tmp_path)
+
+        assert code == 0
+        assert seen == {"alpha": True, "beta": True}
+
+        alpha_yaml = (tmp_path / "clients" / "alpha" / "repos.yaml").read_text()
+        beta_yaml = (tmp_path / "clients" / "beta" / "repos.yaml").read_text()
+        # alpha keeps 4 newest, beta keeps 2 newest
+        assert "release_26_5" in alpha_yaml          # within newest 4
+        assert "release_26_5" not in beta_yaml       # outside newest 2
+        assert "release_26_8" in alpha_yaml and "release_26_8" in beta_yaml
+
+    def test_legacy_client_skipped_others_still_rotate(self, tmp_path, capsys):
+        self._make_client(tmp_path, "alpha", ["main", "release_26_5"], rotate_keep=4)
+        self._make_client(tmp_path, "legacy", None)  # no shared_branches
+
+        with patch("scripts.rotate_branches.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(
+                returncode=0,
+                stdout=_make_git_ls_remote_output(["release_26_5", "release_26_8"]))
+            code = rotate_all_clients(project_root=tmp_path)
+
+        assert code == 0
+        out = capsys.readouterr().out
+        assert "Discovered clients: alpha, legacy" in out
+        assert "shared_branches not found" in out  # legacy skipped
+        assert "release_26_8" in (tmp_path / "clients" / "alpha" / "repos.yaml").read_text()
+
+    def test_cli_keep_overrides_all_clients_config(self, tmp_path):
+        self._make_client(tmp_path, "alpha", ["main", "release_26_5"], rotate_keep=2)
+
+        with patch("scripts.rotate_branches.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(
+                returncode=0,
+                stdout=_make_git_ls_remote_output(
+                    ["release_26_5", "release_26_6", "release_26_7", "release_26_8"]))
+            rotate_all_clients(keep=4, project_root=tmp_path)
+
+        # --keep 4 overrides alpha's rotate_keep: 2
+        alpha_yaml = (tmp_path / "clients" / "alpha" / "repos.yaml").read_text()
+        assert "release_26_5" in alpha_yaml

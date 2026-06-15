@@ -344,6 +344,37 @@ def _sync_repo_branch(
 
 
 # ---------------------------------------------------------------------------
+# Branch overlay manifest hook
+# ---------------------------------------------------------------------------
+
+def _append_overlay_shadows(
+    client: str,
+    repo_name: str,
+    branch: str,
+    changed_files: list[str],
+    project_root: Path | None = None,
+) -> bool:
+    """Record incrementally synced files in the branch's overlay manifest.
+
+    The crawl just embedded the changed files directly into the
+    <repo>_<branch> collection; if that collection is an overlay, the
+    changed (and deleted) files must also shadow their base versions.
+    No-op for plain collections (no manifest).  Failures are swallowed:
+    the read path's prefer-overlay dedupe rule covers the gap until the
+    next populate run recomputes the manifest.
+    """
+    root = project_root or PROJECT_ROOT
+    try:
+        from ingest.overlay_manifest import append_shadowed_files
+        vectors_dir = root / "memory" / client / "vectors"
+        return append_shadowed_files(
+            vectors_dir, f"{repo_name}_{branch}", changed_files,
+        )
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
 # Status display
 # ---------------------------------------------------------------------------
 
@@ -675,18 +706,36 @@ def sync_client(
                 errors += 1
 
     # --- Phase 2: Crawl all changed repo/branch pairs ---
+    # A branch with no chunk JSON yet is NEW (e.g. a freshly rotated-in release
+    # branch).  New branches are crawled chunks-only and embedded afterwards via
+    # the branch-delta/overlay populate pass, so they collapse to their diff vs
+    # the default branch instead of triggering a multi-hour full embed.  Existing
+    # branches keep the fast incremental path: direct-embed only the changed
+    # files and mark them as overlay shadows.
+    new_collections: list[str] = []
     if to_sync:
         from ingest.crawl_repos import crawl
+        vectors_dir = root / "memory" / client / "vectors"
 
-        # ChromaDB PersistentClient uses SQLite which cannot handle concurrent
-        # writers to the same database file.  Since all branches for a single
-        # client write to the same vectors/ directory, we must serialize crawl
-        # calls within a client.  Cross-client parallelism is safe (different
-        # vectors dirs).
+        # crawl writes graph.sqlite (and ChromaDB, for existing branches);
+        # SQLite has no concurrent writers, so serialize crawls within a client.
         _chromadb_lock = threading.Lock()
 
-        def _crawl_one(repo_name, repo_path, branch, changed_list):
-            """Crawl a single repo/branch. Returns (key, elapsed, error)."""
+        # Decide crawl mode per branch BEFORE crawling (crawl creates the JSON).
+        sync_plan = []  # (repo, path, branch, changed_list, new_commit, is_new)
+        for repo_name, repo_path, branch, changed_list, new_commit in to_sync:
+            is_new = not (vectors_dir / f"{repo_name}_{branch}.json").exists()
+            sync_plan.append(
+                (repo_name, repo_path, branch, changed_list, new_commit, is_new))
+            if is_new:
+                new_collections.append(f"{repo_name}_{branch}")
+
+        def _crawl_one(repo_name, repo_path, branch, changed_list, is_new):
+            """Crawl a single repo/branch. Returns (key, elapsed, error).
+
+            New branches crawl chunks-only (embedded later via overlay populate);
+            existing branches direct-embed the changed files.
+            """
             key = f"{repo_name}/{branch}"
             t0 = time.time()
             try:
@@ -700,6 +749,7 @@ def sync_client(
                         verbose=verbose,
                         changed_files=changed_list if changed_list else None,
                         repo_name_filter=repo_name,
+                        chunks_only=is_new,
                     )
                 elapsed_branch = time.time() - t0
                 return key, elapsed_branch, None
@@ -707,37 +757,48 @@ def sync_client(
                 elapsed_branch = time.time() - t0
                 return key, elapsed_branch, str(exc)
 
-        effective_workers = min(max_workers, len(to_sync))
+        def _record_synced(repo_name, branch, new_commit, changed_list, is_new):
+            """Update state + overlay shadows for a successfully synced branch."""
+            # Existing overlays: the changed files diverge by definition, so mark
+            # them shadowed.  New branches get a fresh manifest from the overlay
+            # populate pass below, so skip the append (and force syncs list every
+            # file, which must not all be shadowed).
+            if not is_new and not force and changed_list:
+                _append_overlay_shadows(client, repo_name, branch, changed_list, root)
+            state[f"{repo_name}/{branch}"] = {
+                "commit": new_commit,
+                "synced_at": time.strftime("%Y-%m-%d %H:%M"),
+            }
+
+        effective_workers = min(max_workers, len(sync_plan))
 
         if effective_workers <= 1:
             # Sequential (original behavior with progress output)
-            for repo_name, repo_path, branch, changed_list, new_commit in to_sync:
+            for repo_name, repo_path, branch, changed_list, new_commit, is_new in sync_plan:
                 key = f"{repo_name}/{branch}"
-                print(f"    Syncing {key}...")
-                key, elapsed_branch, error = _crawl_one(repo_name, repo_path, branch, changed_list)
+                print(f"    Syncing {key}{' (new branch -> overlay)' if is_new else ''}...")
+                key, elapsed_branch, error = _crawl_one(
+                    repo_name, repo_path, branch, changed_list, is_new)
                 if error:
                     print(f"    [X] Error re-indexing {key}: {error}")
                     errors += 1
                 else:
                     print(f"    Synced {key} ({elapsed_branch:.0f}s)")
                     synced += 1
-                    state[key] = {
-                        "commit": new_commit,
-                        "synced_at": time.strftime("%Y-%m-%d %H:%M"),
-                    }
+                    _record_synced(repo_name, branch, new_commit, changed_list, is_new)
                     _save_state(client, state, root)
         else:
             # Parallel crawling
-            print(f"\n  Syncing {len(to_sync)} branches with {effective_workers} workers...")
-            sync_results = {}
+            print(f"\n  Syncing {len(sync_plan)} branches with {effective_workers} workers...")
             with ThreadPoolExecutor(max_workers=effective_workers) as executor:
                 future_to_info = {}
-                for repo_name, repo_path, branch, changed_list, new_commit in to_sync:
-                    future = executor.submit(_crawl_one, repo_name, repo_path, branch, changed_list)
-                    future_to_info[future] = (repo_name, branch, new_commit)
+                for repo_name, repo_path, branch, changed_list, new_commit, is_new in sync_plan:
+                    future = executor.submit(
+                        _crawl_one, repo_name, repo_path, branch, changed_list, is_new)
+                    future_to_info[future] = (repo_name, branch, changed_list, new_commit, is_new)
 
                 for future in as_completed(future_to_info):
-                    repo_name, branch, new_commit = future_to_info[future]
+                    repo_name, branch, changed_list, new_commit, is_new = future_to_info[future]
                     key, elapsed_branch, error = future.result()
                     with _print_lock:
                         if error:
@@ -746,12 +807,29 @@ def sync_client(
                         else:
                             print(f"    Synced {key} ({elapsed_branch:.0f}s)")
                             synced += 1
-                            state[key] = {
-                                "commit": new_commit,
-                                "synced_at": time.strftime("%Y-%m-%d %H:%M"),
-                            }
+                            _record_synced(repo_name, branch, new_commit, changed_list, is_new)
             # Save state once after all parallel workers complete
             _save_state(client, state, root)
+
+    # --- Embed newly-added branches via the branch-delta/overlay path ---
+    # New branches were crawled chunks-only above; embed them here so they copy
+    # identical chunks from the default-branch collection and embed only their
+    # diffs (building overlays when dedup_branches is set).  Scoped to just the
+    # new collections so existing overlays aren't re-checked.
+    if new_collections:
+        from scripts.populate_chromadb import (
+            populate, BATCH_SIZE, SLEEP_BETWEEN_BATCHES, MAX_MEMORY_PERCENT,
+        )
+        print(f"  Embedding {len(new_collections)} new branch(es) "
+              f"via branch-delta/overlay...")
+        populate(
+            client=client,
+            batch_size=BATCH_SIZE,
+            sleep_secs=SLEEP_BETWEEN_BATCHES,
+            max_mem_pct=MAX_MEMORY_PERCENT,
+            collections=new_collections,
+            project_root=root,
+        )
 
     # Update state for up-to-date branches too (needs separate pass over repos)
     for repo in repos:

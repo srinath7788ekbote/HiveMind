@@ -19,6 +19,14 @@ collection and copies embeddings for identical chunks instead of
 re-embedding them -- only genuinely new/changed chunks go through the
 embedding model.  Use --no-delta to force full embedding everywhere.
 
+Branch overlay dedup (opt-in via `dedup_branches: true` in repos.yaml,
+or --dedup-branches / --no-dedup-branches): non-default branch
+collections store ONLY chunks from files that diverge from the
+default-branch collection.  A sidecar manifest
+(<collection>.manifest.json) marks the collection as an overlay;
+query_memory.py transparently merges overlay + base at read time.
+JSON chunk files and BM25 are unaffected (they stay full per branch).
+
 Usage:
     python scripts/populate_chromadb.py                     # all clients
     python scripts/populate_chromadb.py --client dfin        # one client
@@ -147,6 +155,11 @@ def _load_json_files(vectors_dir: Path, valid_collections: set[str] | None = Non
     """
     results = []
     for jf in sorted(vectors_dir.glob("*.json")):
+        # Overlay manifest sidecars live alongside the chunk JSONs; they are
+        # not collections -- skip them so they don't get mistaken for a stale
+        # branch or parsed as chunks.
+        if jf.name.endswith(".manifest.json"):
+            continue
         try:
             collection_name = jf.stem  # filename without .json
             if valid_collections is not None and collection_name not in valid_collections:
@@ -550,6 +563,432 @@ def _populate_collection_delta(
 
 
 # ---------------------------------------------------------------------------
+# Branch overlay storage (dedup_branches) helpers
+# ---------------------------------------------------------------------------
+
+
+def _client_dedup_branches(client: str, project_root: Path | None = None) -> bool:
+    """Read the per-client dedup_branches opt-in from repos.yaml (default OFF)."""
+    root = project_root or PROJECT_ROOT
+    try:
+        from sync.config_loader import load_client_config
+        return bool(load_client_config(client, root).get("dedup_branches", False))
+    except Exception:
+        return False
+
+
+def _stream_base_for_overlay(
+    collection, page_size: int = HASH_PAGE_SIZE
+) -> tuple[dict[str, str], dict[str, list[str]], str]:
+    """Stream base metadata once -> (hash_id_map, per-file hash lists, fingerprint).
+
+    Extends the _build_hash_id_map pass: the same metadata pages also
+    yield each file's chunk hash list (for divergence classification)
+    and the base fingerprint (for the cheap "nothing changed" skip).
+    Never touches embeddings.
+    """
+    from ingest.overlay_manifest import compute_fingerprint
+
+    hash_map: dict[str, str] = {}
+    file_hashes: dict[str, list[str]] = {}
+    all_hashes: list[str] = []
+    offset = 0
+    while True:
+        page = collection.get(limit=page_size, offset=offset, include=["metadatas"])
+        ids = page.get("ids") or []
+        if len(ids) == 0:
+            break
+        metas = page.get("metadatas") or []
+        for cid, meta in zip(ids, metas):
+            meta = meta or {}
+            h = meta.get("content_hash")
+            if not h:
+                continue
+            if h not in hash_map:
+                hash_map[h] = cid
+            all_hashes.append(h)
+            fp = meta.get("file_path")
+            if fp:
+                file_hashes.setdefault(fp, []).append(h)
+        if len(ids) < page_size:
+            break
+        offset += len(ids)
+    return hash_map, file_hashes, compute_fingerprint(all_hashes)
+
+
+def _classify_overlay_membership(
+    chunks: list[dict],
+    base_file_hashes: dict[str, list[str]],
+) -> tuple[list[dict], list[str], int]:
+    """Apply the file-level overlay rule to the branch's chunks.
+
+    Returns (overlay_chunks, shadowed_files, shared_file_count):
+      - identical file  -> not in overlay, served from base
+      - changed file    -> ALL of the file's branch chunks in overlay, shadowed
+      - added on branch -> all chunks in overlay, shadowed
+      - deleted on branch (in base, absent from branch JSON) -> shadowed only
+    """
+    branch_files: dict[str, list[dict]] = {}
+    for chunk in chunks:
+        fp = (chunk.get("metadata") or {}).get("file_path", "")
+        branch_files.setdefault(fp, []).append(chunk)
+
+    overlay_chunks: list[dict] = []
+    shadowed_files: list[str] = []
+    shared_files = 0
+    for fp, file_chunks in branch_files.items():
+        branch_hashes = sorted(_chunk_content_hash(c["text"]) for c in file_chunks)
+        base_hashes = base_file_hashes.get(fp)
+        if base_hashes is not None and sorted(base_hashes) == branch_hashes:
+            shared_files += 1
+        else:
+            shadowed_files.append(fp)
+            overlay_chunks.extend(file_chunks)
+
+    for fp in base_file_hashes:
+        if fp not in branch_files:
+            shadowed_files.append(fp)
+
+    return overlay_chunks, shadowed_files, shared_files
+
+
+def _copy_collection_records(source, target, batch_size: int) -> int:
+    """Copy every record (incl. embeddings) from source to target, paged.
+
+    Reads from a freshly-written staging collection, which can throw
+    transient ChromaDB internal errors ("hnsw segment reader: Nothing
+    found on disk", "Error finding id") before its segments are compacted.
+    Each page read is retried so the staging->final swap doesn't abort the
+    whole collection on a transient hiccup (same resilience as the embedding
+    copy path).
+    """
+    copied = 0
+    offset = 0
+    while True:
+        page = None
+        for attempt in (1, 2, 3):
+            try:
+                page = source.get(
+                    limit=batch_size, offset=offset,
+                    include=["metadatas", "documents", "embeddings"],
+                )
+                break
+            except Exception as exc:
+                if attempt < 3:
+                    print(f"    WARNING: staging read failed ({str(exc)[:80]}) "
+                          f"-- retrying in 5s")
+                    time.sleep(5)
+                else:
+                    raise
+        ids = page.get("ids") or []
+        if len(ids) == 0:
+            break
+        embs = page.get("embeddings")
+        if embs is None:
+            embs = []
+        embeddings = [e.tolist() if hasattr(e, "tolist") else list(e) for e in embs]
+        target.upsert(
+            ids=ids,
+            documents=page.get("documents"),
+            metadatas=page.get("metadatas"),
+            embeddings=embeddings,
+        )
+        copied += len(ids)
+        if len(ids) < batch_size:
+            break
+        offset += len(ids)
+    return copied
+
+
+def _populate_collection_overlay(
+    db,
+    ef,
+    col_name: str,
+    chunks: list[dict],
+    base_name: str,
+    vectors_dir: Path,
+    batch_size: int,
+    sleep_secs: int,
+    max_mem_pct: float,
+) -> dict | None:
+    """Build a non-default collection as an overlay of its base collection.
+
+    Only chunks from divergent files are stored; the manifest records
+    what the base must hide for branch queries.  Returns a stats dict,
+    or None when the base is unusable (missing/empty/model mismatch) --
+    the caller then falls back to the plain delta/full path.
+    """
+    from ingest.overlay_manifest import (
+        build_manifest, delete_manifest, load_manifest, write_manifest,
+    )
+
+    try:
+        base = db.get_collection(base_name)
+    except Exception:
+        print(f"    Overlay: base collection '{base_name}' not found -- "
+              f"falling back to full collection")
+        return None
+    if base.count() == 0:
+        print(f"    Overlay: base collection '{base_name}' is empty -- "
+              f"falling back to full collection")
+        return None
+    stamp = _get_collection_model_stamp(base)
+    if stamp != EMBEDDING_MODEL_NAME:
+        print(f"    WARNING: embedding model stamp mismatch on '{base_name}' "
+              f"(base={stamp!r}, current={EMBEDDING_MODEL_NAME!r}) "
+              f"-- falling back to full collection")
+        return None
+
+    # Recompute overlay membership on EVERY run -- this is what makes
+    # base drift safe (a file identical at build time may diverge later).
+    hash_map, base_file_hashes, fingerprint = _stream_base_for_overlay(base)
+    if not hash_map:
+        print(f"    Overlay: no content hashes in '{base_name}' -- "
+              f"falling back to full collection")
+        return None
+
+    overlay_chunks, shadowed_files, shared_files = _classify_overlay_membership(
+        chunks, base_file_hashes,
+    )
+
+    old_col = None
+    old_count = 0
+    try:
+        old_col = db.get_collection(col_name)
+        old_count = old_col.count()
+    except Exception:
+        pass
+
+    # Cheap skip: base unchanged + existing overlay matches what we computed
+    manifest = load_manifest(vectors_dir, col_name)
+    if (
+        manifest is not None
+        and manifest.get("base_fingerprint") == fingerprint
+        and manifest.get("embedding_model") == EMBEDDING_MODEL_NAME
+        and set(manifest.get("shadowed_files") or []) == set(shadowed_files)
+        and (manifest.get("stats") or {}).get("overlay_chunks") == len(overlay_chunks)
+        and old_count == len(overlay_chunks)
+    ):
+        print(f"  Skipping {col_name} -- overlay up to date "
+              f"({old_count:,} own chunks, base fingerprint unchanged)")
+        return {"skipped": True, "copied": 0, "embedded": 0, "batch_times": [],
+                "overlay_chunks": old_count, "source": base_name}
+
+    print(f"    Overlay vs '{base_name}': {len(overlay_chunks):,} divergent chunks "
+          f"across {len(shadowed_files)} shadowed files, "
+          f"{shared_files:,} files shared with base")
+
+    # Build the overlay in a staging collection so a crash never leaves
+    # the live collection half-written.
+    staging_name = f"{col_name}__staging"
+    try:
+        db.delete_collection(staging_name)
+    except Exception:
+        pass
+    staging = db.get_or_create_collection(
+        name=staging_name,
+        metadata={"hnsw:space": "cosine"},
+        embedding_function=ef,
+    )
+
+    hits: list[tuple[dict, str, str]] = []
+    misses: list[dict] = []
+    for chunk in overlay_chunks:
+        content_hash = _chunk_content_hash(chunk["text"])
+        source_id = hash_map.get(content_hash)
+        if source_id:
+            hits.append((chunk, content_hash, source_id))
+        else:
+            misses.append(chunk)
+    del hash_map
+
+    # Secondary copy source: the existing overlay collection -- divergent
+    # chunks unchanged since the last build don't need re-embedding.
+    old_hits: list[tuple[dict, str, str]] = []
+    if misses and old_col is not None and old_count > 0 \
+            and _get_collection_model_stamp(old_col) == EMBEDDING_MODEL_NAME:
+        old_map = _build_hash_id_map(old_col)
+        still_missing = []
+        for chunk in misses:
+            content_hash = _chunk_content_hash(chunk["text"])
+            source_id = old_map.get(content_hash)
+            if source_id:
+                old_hits.append((chunk, content_hash, source_id))
+            else:
+                still_missing.append(chunk)
+        misses = still_missing
+        del old_map
+
+    copied, leftover = _copy_embeddings(base, staging, hits, batch_size, max_mem_pct)
+    misses.extend(leftover)
+    if old_hits and not _shutdown_requested:
+        copied_old, leftover_old = _copy_embeddings(
+            old_col, staging, old_hits, batch_size, max_mem_pct,
+        )
+        copied += copied_old
+        misses.extend(leftover_old)
+    elif old_hits:
+        misses.extend(chunk for chunk, _, _ in old_hits)
+
+    embedded, batch_times = _embed_chunk_batches(
+        staging, misses, batch_size, sleep_secs, max_mem_pct,
+    )
+
+    if _shutdown_requested and staging.count() < len(overlay_chunks):
+        # Interrupted mid-build: leave the live collection + manifest
+        # untouched, drop the partial staging, rerun rebuilds
+        try:
+            db.delete_collection(staging_name)
+        except Exception:
+            pass
+        print(f"    Overlay build of {col_name} interrupted -- "
+              f"existing collection left untouched")
+        return {"interrupted": True, "copied": copied, "embedded": embedded,
+                "batch_times": batch_times, "overlay_chunks": len(overlay_chunks),
+                "source": base_name}
+
+    # Swap: manifest off first (read path degrades to plain-collection
+    # semantics), then rebuild the live collection from staging, then
+    # atomically write the new manifest as the commit marker.
+    delete_manifest(vectors_dir, col_name)
+    try:
+        db.delete_collection(col_name)
+    except Exception:
+        pass
+    final = db.get_or_create_collection(
+        name=col_name,
+        metadata={"hnsw:space": "cosine"},
+        embedding_function=ef,
+    )
+    _copy_collection_records(staging, final, batch_size)
+
+    write_manifest(vectors_dir, col_name, build_manifest(
+        base_collection=base_name,
+        embedding_model=EMBEDDING_MODEL_NAME,
+        base_fingerprint=fingerprint,
+        shadowed_files=shadowed_files,
+        overlay_chunks=len(overlay_chunks),
+        shared_files=shared_files,
+    ))
+
+    try:
+        db.delete_collection(staging_name)
+    except Exception:
+        pass
+
+    return {
+        "copied": copied,
+        "embedded": embedded,
+        "batch_times": batch_times,
+        "overlay_chunks": len(overlay_chunks),
+        "shadowed": len(shadowed_files),
+        "shared_files": shared_files,
+        "source": base_name,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Restamp mode -- add embedding_model + content_hash in place (no re-embedding)
+# ---------------------------------------------------------------------------
+
+
+def _restamp_collection(collection, page_size: int = HASH_PAGE_SIZE) -> dict:
+    """Write content_hash + embedding_model onto existing records in place.
+
+    Legacy collections embedded before stamping carry neither field, so the
+    branch-delta/overlay path can't use them as a copy source and falls back
+    to a full re-embed.  This pages through the collection, derives
+    content_hash from each stored document, and updates metadata via
+    collection.update (metadata only) -- embeddings are NEVER recomputed.
+
+    Returns {"updated": n, "hashed": k}.
+    """
+    updated = 0
+    hashed = 0
+    offset = 0
+    while True:
+        page = collection.get(limit=page_size, offset=offset,
+                              include=["documents", "metadatas"])
+        ids = page.get("ids") or []
+        if not ids:
+            break
+        docs = page.get("documents") or []
+        metas = page.get("metadatas") or []
+        new_metas = []
+        for doc, meta in zip(docs, metas):
+            m = dict(meta or {})
+            if not m.get("content_hash"):
+                m["content_hash"] = _chunk_content_hash(doc or "")
+                hashed += 1
+            m["embedding_model"] = EMBEDDING_MODEL_NAME
+            new_metas.append(m)
+        # update() touches metadata only -- no documents/embeddings passed,
+        # so the embedding function is never invoked
+        collection.update(ids=ids, metadatas=new_metas)
+        updated += len(ids)
+        if len(ids) < page_size:
+            break
+        offset += len(ids)
+    return {"updated": updated, "hashed": hashed}
+
+
+def restamp(client: str, collections: list[str] | None = None,
+            project_root: Path | None = None) -> dict:
+    """Restamp legacy (unstamped) collections in place so delta/overlay can use them.
+
+    Only collections whose stamp is missing (None) are restamped -- those were
+    embedded with the current model before stamping existed.  A collection
+    stamped with a DIFFERENT model is left alone (its embeddings are from
+    another model; restamping would be a lie -- re-embed it instead).
+    Already-current collections are skipped.
+    """
+    root = project_root or PROJECT_ROOT
+    vectors_dir = root / "memory" / client / "vectors"
+    if not vectors_dir.exists():
+        print(f"  No vectors directory found at {vectors_dir}")
+        return {"client": client, "restamped": [], "skipped": []}
+
+    if not _acquire_lock(client, root):
+        print(f"  [!] {client} -- another populate/restamp run holds the lock, skipping")
+        return {"client": client, "restamped": [], "skipped": [], "skipped_lock": True}
+
+    try:
+        import chromadb
+        db = chromadb.PersistentClient(path=str(vectors_dir))
+        existing = {
+            (c.name if hasattr(c, "name") else str(c)): c
+            for c in db.list_collections()
+        }
+        targets = collections or sorted(existing)
+        restamped, skipped = [], []
+        for name in targets:
+            if name not in existing:
+                print(f"  {name}: not found -- skipping")
+                skipped.append(name)
+                continue
+            col = db.get_collection(name)
+            stamp = _get_collection_model_stamp(col)
+            if stamp == EMBEDDING_MODEL_NAME:
+                print(f"  {name}: already stamped -- skipping")
+                skipped.append(name)
+                continue
+            if stamp is not None:
+                print(f"  {name}: stamped with a DIFFERENT model ({stamp!r}) -- "
+                      f"NOT restamping (re-embed this one instead)")
+                skipped.append(name)
+                continue
+            stats = _restamp_collection(col)
+            print(f"  {name}: restamped {stats['updated']:,} records in place "
+                  f"({stats['hashed']:,} content_hash added, no re-embedding)")
+            restamped.append(name)
+        print(f"\n  Restamp complete: {len(restamped)} collection(s) restamped, "
+              f"{len(skipped)} skipped.")
+        return {"client": client, "restamped": restamped, "skipped": skipped}
+    finally:
+        _release_lock(client, root)
+
+
+# ---------------------------------------------------------------------------
 # Verify mode -- single client
 # ---------------------------------------------------------------------------
 
@@ -569,6 +1008,8 @@ def verify(client: str, project_root: Path | None = None) -> dict:
         return {"client": client, "total_json": 0, "total_chroma": 0, "collections": 0}
 
     import chromadb
+    from ingest.overlay_manifest import load_manifest
+
     db = chromadb.PersistentClient(path=str(vectors_dir))
     existing_collections = {
         (c.name if hasattr(c, "name") else str(c)): c
@@ -582,16 +1023,44 @@ def verify(client: str, project_root: Path | None = None) -> dict:
     total_chroma = 0
     missing = 0
     incomplete = 0
+    stale = 0
+    overlay_notes: list[str] = []
+    base_fingerprints: dict[str, str] = {}  # base collection -> live fingerprint
 
     for col_name, chunks in json_files:
         json_count = len(chunks)
         total_json += json_count
+        manifest = load_manifest(vectors_dir, col_name)
 
         if col_name in existing_collections:
             col = db.get_collection(col_name)
             chroma_count = col.count()
             total_chroma += chroma_count
-            if chroma_count >= json_count:
+            if manifest is not None:
+                # Overlay collection: own chunks live here, the rest is
+                # served from the base.  Compare base fingerprints to
+                # detect drift since the overlay was built.
+                base_name = manifest.get("base_collection", "")
+                via_base = max(json_count - chroma_count, 0)
+                expected_own = (manifest.get("stats") or {}).get("overlay_chunks")
+                if base_name not in base_fingerprints:
+                    try:
+                        _, _, fp = _stream_base_for_overlay(db.get_collection(base_name))
+                        base_fingerprints[base_name] = fp
+                    except Exception:
+                        base_fingerprints[base_name] = "<unreadable>"
+                if base_fingerprints[base_name] != manifest.get("base_fingerprint"):
+                    status = "[!] STALE"
+                    stale += 1
+                elif expected_own is not None and chroma_count != expected_own:
+                    status = "[!] INCOMPLETE"
+                    incomplete += 1
+                else:
+                    status = "[OK] OVERLAY"
+                overlay_notes.append(
+                    f"{col_name}: overlay ({chroma_count:,} own + "
+                    f"{via_base:,} via {base_name})")
+            elif chroma_count >= json_count:
                 status = "[OK] OK"
             else:
                 status = "[!] INCOMPLETE"
@@ -606,19 +1075,23 @@ def verify(client: str, project_root: Path | None = None) -> dict:
     print("-" * 95)
     print(f"  {'TOTAL':<53} {total_json:>12,} {total_chroma:>10,}")
     print(f"\n  Collections: {len(json_files)} total, "
-          f"{len(json_files) - missing - incomplete} complete, "
-          f"{incomplete} incomplete, {missing} missing")
+          f"{len(json_files) - missing - incomplete - stale} complete, "
+          f"{incomplete} incomplete, {missing} missing"
+          + (f", {stale} stale overlay(s)" if stale else ""))
+    for note in overlay_notes:
+        print(f"  {note}")
 
-    if missing == 0 and incomplete == 0:
+    if missing == 0 and incomplete == 0 and stale == 0:
         print("\n  All collections are fully populated. [OK]")
     else:
-        print(f"\n  Run without --verify to populate {missing + incomplete} collection(s).")
+        print(f"\n  Run without --verify to populate {missing + incomplete + stale} collection(s).")
 
     return {
         "client": client,
         "total_json": total_json,
         "total_chroma": total_chroma,
         "collections": len(json_files),
+        "stale_overlays": stale,
     }
 
 
@@ -634,14 +1107,26 @@ def populate(
     max_mem_pct: float,
     dry_run: bool = False,
     delta: bool = True,
+    dedup_branches: bool | None = None,
+    collections: list[str] | None = None,
     project_root: Path | None = None,
 ) -> dict:
-    """Load JSON vector files into ChromaDB with rate limiting. Returns summary dict."""
+    """Load JSON vector files into ChromaDB with rate limiting. Returns summary dict.
+
+    dedup_branches: True/False forces overlay mode on/off (CLI override);
+    None reads the per-client `dedup_branches` flag from repos.yaml.
+    collections: when given, only these '{repo}_{branch}' collections are
+    processed (the rest are left untouched) -- used by sync to embed just the
+    newly-added branches without re-checking every existing collection.
+    """
     root = project_root or PROJECT_ROOT
     vectors_dir = root / "memory" / client / "vectors"
     if not vectors_dir.exists():
         print(f"  No vectors directory found at {vectors_dir}")
         return {"client": client, "total_embedded": 0, "collections_done": 0}
+
+    if dedup_branches is None:
+        dedup_branches = _client_dedup_branches(client, root)
 
     # Concurrency guard: one populate run per client at a time
     if not _acquire_lock(client, root):
@@ -652,7 +1137,7 @@ def populate(
     try:
         return _populate_locked(
             client, vectors_dir, batch_size, sleep_secs, max_mem_pct,
-            dry_run, delta, root,
+            dry_run, delta, dedup_branches, collections, root,
         )
     finally:
         _release_lock(client, root)
@@ -666,6 +1151,8 @@ def _populate_locked(
     max_mem_pct: float,
     dry_run: bool,
     delta: bool,
+    dedup_branches: bool,
+    collections: list[str] | None,
     root: Path,
 ) -> dict:
     """populate() body, executed while holding the per-client lockfile."""
@@ -676,6 +1163,9 @@ def _populate_locked(
 
     valid = _get_valid_collections(client, root)
     json_files = _load_json_files(vectors_dir, valid)
+    if collections is not None:
+        wanted = set(collections)
+        json_files = [(n, c) for n, c in json_files if n in wanted]
     if not json_files:
         print("  No JSON vector files found.")
         return {"client": client, "total_embedded": 0, "collections_done": 0}
@@ -692,6 +1182,8 @@ def _populate_locked(
     print(f"  Estimated time: {est} (batch size {batch_size}, {sleep_secs}s sleep)")
     if delta:
         print(f"  Branch-delta embedding: ON (use --no-delta to disable)")
+    if dedup_branches and delta:
+        print(f"  Branch overlay dedup: ON -- non-default collections store only divergent chunks")
     print(f"  Tip: Run overnight. BM25 search continues working during population.\n")
 
     if dry_run:
@@ -712,11 +1204,57 @@ def _populate_locked(
     collections_failed = 0
     all_embed_batch_times: list[float] = []
 
+    from ingest.overlay_manifest import delete_manifest
+
     for col_name, chunks in json_files:
         if _shutdown_requested:
             break
 
         chunk_count = len(chunks)
+        info = col_info.get(col_name)
+
+        # --- Overlay mode: non-default collections store only their
+        #     divergent chunks; the count-based skip below doesn't apply
+        #     (the overlay path has its own fingerprint-based skip). ---
+        overlay_eligible = (
+            delta and dedup_branches and info and not info["is_default"]
+            and info["default_collection"] != col_name
+        )
+        if overlay_eligible:
+            print(f"  Processing collection: {col_name} "
+                  f"({chunk_count:,} chunks, overlay mode)")
+            col_start = time.time()
+            try:
+                overlay_stats = _populate_collection_overlay(
+                    db, ef, col_name, chunks, info["default_collection"],
+                    vectors_dir, batch_size, sleep_secs, max_mem_pct,
+                )
+            except Exception as exc:
+                print(f"  ERROR: {col_name} failed ({type(exc).__name__}: "
+                      f"{str(exc)[:120]}) -- continuing with next collection\n")
+                collections_failed += 1
+                continue
+            if overlay_stats is not None:
+                total_copied += overlay_stats["copied"]
+                total_embedded += overlay_stats["embedded"]
+                all_embed_batch_times.extend(overlay_stats["batch_times"])
+                if overlay_stats.get("skipped"):
+                    collections_skipped += 1
+                elif not overlay_stats.get("interrupted"):
+                    collections_done += 1
+                    col_elapsed = time.time() - col_start
+                    print(f"  Collection complete: {col_name} -- overlay with "
+                          f"{overlay_stats['overlay_chunks']:,} own chunks "
+                          f"({overlay_stats.get('shadowed', 0)} shadowed files, "
+                          f"{overlay_stats.get('shared_files', 0):,} shared via "
+                          f"{overlay_stats['source']}) ({col_elapsed:.1f}s)\n")
+                continue
+            # Base unusable -- fall through to the plain delta/full path
+
+        # --- Plain path: this collection is (or becomes) a full copy.
+        #     Any overlay manifest left behind must not survive, otherwise
+        #     the read path would treat the full collection as an overlay.
+        delete_manifest(vectors_dir, col_name)
 
         # --- Resumability: skip collections already fully populated ---
         try:
@@ -743,7 +1281,6 @@ def _populate_locked(
         #     repo's default-branch collection where content hashes match.
         #     Default (and unknown) collections delta against THEMSELVES so
         #     a grown JSON only embeds new chunks instead of everything. ---
-        info = col_info.get(col_name)
         try:
             delta_stats = None
             if delta:
@@ -861,6 +1398,7 @@ def run_all_populate(
     max_mem_pct: float,
     dry_run: bool = False,
     delta: bool = True,
+    dedup_branches: bool | None = None,
     project_root: Path | None = None,
 ):
     """Populate ChromaDB for all given clients."""
@@ -886,6 +1424,7 @@ def run_all_populate(
             max_mem_pct=max_mem_pct,
             dry_run=dry_run,
             delta=delta,
+            dedup_branches=dedup_branches,
             project_root=project_root,
         )
         summaries.append(summary)
@@ -950,10 +1489,22 @@ def main():
                         help="Pause if RAM exceeds this %% (default: %(default)s)")
     parser.add_argument("--verify", action="store_true",
                         help="Check collection status without embedding")
+    parser.add_argument("--restamp", action="store_true",
+                        help="Write embedding_model + content_hash onto existing "
+                             "collections IN PLACE (no re-embedding) so legacy "
+                             "collections can be used as delta/overlay sources")
+    parser.add_argument("--collections", nargs="+", default=None,
+                        help="Limit --restamp to these collection names "
+                             "(default: all collections for the client)")
     parser.add_argument("--dry-run", action="store_true",
                         help="Show estimated time and exit without embedding")
     parser.add_argument("--no-delta", action="store_true",
                         help="Disable branch-delta embedding copy; fully embed every collection")
+    parser.add_argument("--dedup-branches", dest="dedup_branches", action="store_true",
+                        help="Force branch overlay storage ON (overrides repos.yaml dedup_branches)")
+    parser.add_argument("--no-dedup-branches", dest="dedup_branches", action="store_false",
+                        help="Force branch overlay storage OFF (overrides repos.yaml dedup_branches)")
+    parser.set_defaults(dedup_branches=None)
 
     args = parser.parse_args()
 
@@ -967,7 +1518,13 @@ def main():
             print("Run: make add-client  (or create clients/<name>/repos.yaml)")
             sys.exit(0)
 
-    if args.verify:
+    if args.restamp:
+        multi = len(clients) > 1
+        for client in clients:
+            if multi:
+                print(f"\n-- CLIENT: {client} " + "-" * (46 - len(client)))
+            restamp(client, args.collections, PROJECT_ROOT)
+    elif args.verify:
         run_all_verify(clients, PROJECT_ROOT)
     else:
         run_all_populate(
@@ -977,6 +1534,7 @@ def main():
             max_mem_pct=args.max_memory,
             dry_run=args.dry_run,
             delta=not args.no_delta,
+            dedup_branches=args.dedup_branches,
             project_root=PROJECT_ROOT,
         )
 

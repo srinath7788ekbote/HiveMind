@@ -11,6 +11,8 @@ HiveMind is a local-first SRE knowledge assistant that indexes infrastructure re
 
 Result fields: `rrf_score` (fusion confidence), `flashrank_score` (cross-encoder relevance — most important), `retrieval_method` (`hybrid_rrf_reranked` or `hybrid_rrf_no_rerank`).
 
+**Branch overlay dedup** (per-client `dedup_branches: true` in `repos.yaml` — enabled for dfin + dfin_gail_ai and defaulted on by the add-client wizard and `_example` template; CLI override `--dedup-branches` / `--no-dedup-branches` on `populate_chromadb.py`): non-default branch collections store only chunks from files that diverge from the default-branch collection. The flag is honored automatically by **every** populate-based path — `make chromadb`, `make rebuild-branches` (step 3), `make crawl`, `make sync`/`full-sync` — so overlay is the default behavior, not a separate pass. A sidecar manifest (`memory/<client>/vectors/<repo>_<branch>.manifest.json`) marks the collection as an overlay. At query time a branch query transparently merges overlay + base: shadowed files come from the overlay only, shared files from the base. Base-served hits carry `inherited_from: "<base branch>"` and their citation reads `branch: <branch> (shared with <base branch>)`. BM25 and the JSON chunk files stay full per branch — only ChromaDB storage is deduplicated. Manifest presence (not the flag) drives the read path; collections without manifests behave exactly as before.
+
 ### Structural Chunking
 
 YAML and HCL files are chunked by structural boundaries via `ingest/chunkers/structural_chunker.py`:
@@ -58,7 +60,7 @@ Do NOT run these without asking the user first:
 
 ```
 python ingest/crawl_repos.py          # Takes 2+ hours, re-indexes all repos
-python scripts/populate_chromadb.py   # Long-running, rebuilds vector store (branch-delta embedding is default; --no-delta forces full embed)
+python scripts/populate_chromadb.py   # Long-running, rebuilds vector store (branch-delta embedding is default; --no-delta forces full embed; --dedup-branches/--no-dedup-branches overrides the per-client overlay flag)
 git push                              # User must push manually
 git commit                            # User reviews changes first
 ```

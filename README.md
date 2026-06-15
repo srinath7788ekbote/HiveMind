@@ -270,7 +270,7 @@ HiveMind/
 │   └── discovery/                  #   Auto-discovery modules
 ├── scripts/                        # Operational scripts
 │   ├── sync_kb.py                  #   Incremental sync (multi-client + HTI + parallel workers)
-│   ├── populate_chromadb.py        #   ChromaDB population (multi-client, branch-delta embedding)
+│   ├── populate_chromadb.py        #   ChromaDB population (multi-client, branch-delta embedding, opt-in branch overlay dedup with .manifest.json sidecars)
 │   ├── crawl_all.py                #   Crawl all clients
 │   ├── hti_index_all.py            #   HTI index all clients (parallel branches)
 │   ├── populate_all_chromadb.py    #   Populate all clients

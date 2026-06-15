@@ -168,11 +168,22 @@ sources table listing ALL files cited by ALL agents:
 | hivemind-architect | layer_3/aks.tf | Eastwood-terraform | release_26_3 |
 ```
 
+### Shared-Content Citations (branch overlay dedup)
+
+For clients with branch overlay storage enabled, `query_memory` results for
+a branch query may carry an `inherited_from` field: the file is identical
+to the repo's default branch and was served from the default-branch
+collection. The result's `source_citation` already reads
+`branch: <queried branch> (shared with <default branch>)` — preserve that
+marker verbatim in your citations. Never relabel inherited content as if
+it were branch-unique, and never drop the `(shared with ...)` suffix.
+
 ### Citation Rules
 
 - **RULE SC-1**: Every finding MUST have at least one source citation
 - **RULE SC-2**: Source file paths MUST come from tool results — never invented
-- **RULE SC-3**: Repo and branch MUST be included in every citation
+- **RULE SC-3**: Repo and branch MUST be included in every citation; when a
+  result has `inherited_from`, keep the `(shared with <branch>)` marker
 - **RULE SC-4**: Live tool calls MUST be cited with the exact command used
 - **RULE SC-5**: KB searches MUST include the query string and relevance score
 - **RULE SC-6**: The Team Lead's consolidated table MUST include ALL sources from ALL agents

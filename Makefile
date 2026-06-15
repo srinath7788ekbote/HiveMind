@@ -30,6 +30,7 @@ help:
 	@echo    make chromadb           Populate ChromaDB (all clients)
 	@echo    make chromadb CLIENT=xxx Populate ChromaDB (one client)
 	@echo    make chromadb-all       Populate ChromaDB for all discovered clients
+	@echo    make restamp CLIENT=xxx  Stamp legacy collections in place (no re-embed)
 	@echo    make status             Show KB status (all clients)
 	@echo    make status CLIENT=xxx  Show KB status (one client)
 	@echo    make test               Run test suite
@@ -43,7 +44,8 @@ help:
 	@echo    make save-investigation Show how to save investigations
 	@echo    make check-freshness    Check branch freshness vs remote
 	@echo    make check-freshness CLIENT=xxx  Check freshness for one client
-	@echo    make rotate-branches CLIENT=xxx  Auto-rotate release branches
+	@echo    make rotate-branches             Auto-rotate ALL clients (per-client rotate_keep)
+	@echo    make rotate-branches CLIENT=xxx  Auto-rotate one client (KEEP=N to override)
 	@echo    make rebuild-branches CLIENT=xxx Reset + rebuild non-default branch collections
 	@echo.
 	@echo  HTI (Structural Search):
@@ -91,12 +93,18 @@ else
 endif
 
 # ── crawl ─────────────────────────────────────────────────
+# Chunks (no embedding) then populates ChromaDB via the branch-delta/overlay
+# path, so release branches honor dedup_branches instead of being fully
+# embedded. (Was a direct full embed before -- this keeps crawl consistent
+# with rebuild-branches/sync.)
 crawl:
 ifndef CLIENT
 	@echo ERROR: CLIENT is required. Usage: make crawl CLIENT=dfin
 	@exit /b 1
 else
-	@.venv\Scripts\python ingest\crawl_repos.py --client $(CLIENT) --config clients\$(CLIENT)\repos.yaml --verbose
+	@.venv\Scripts\python ingest\crawl_repos.py --client $(CLIENT) --config clients\$(CLIENT)\repos.yaml --chunks-only --verbose
+	@echo Populating ChromaDB (branch-delta + overlay)...
+	@.venv\Scripts\python scripts\populate_chromadb.py --client $(CLIENT)
 	@echo Running HTI indexing...
 	@.venv\Scripts\python hivemind_mcp\hti\indexer.py --client $(CLIENT)
 endif
@@ -208,6 +216,17 @@ ifdef CLIENT
 	@.venv\Scripts\python scripts\populate_chromadb.py --client $(CLIENT)
 else
 	@.venv\Scripts\python scripts\populate_chromadb.py
+endif
+
+# ── restamp ───────────────────────────────────────────────
+# Stamp legacy (unstamped) collections IN PLACE with embedding_model +
+# content_hash so they can serve as delta/overlay copy sources -- no
+# re-embedding. Run once on old collections, then rebuild-branches overlays.
+restamp:
+ifdef CLIENT
+	@.venv\Scripts\python scripts\populate_chromadb.py --client $(CLIENT) --restamp
+else
+	@.venv\Scripts\python scripts\populate_chromadb.py --restamp
 endif
 
 # ── status ────────────────────────────────────────────────
@@ -370,12 +389,17 @@ else
 endif
 
 # ── rotate-branches ──────────────────────────────────────
+# Keep count comes from each client's rotate_keep in repos.yaml (override
+# with KEEP=N). Omit CLIENT to rotate every discovered client.
 rotate-branches:
-ifndef CLIENT
-	@echo ERROR: CLIENT is required. Usage: make rotate-branches CLIENT=dfin
-	@exit /b 1
+ifdef CLIENT
+ifdef KEEP
+	@.venv\Scripts\python scripts\rotate_branches.py --client $(CLIENT) --keep $(KEEP) --cleanup
 else
-	@.venv\Scripts\python scripts\rotate_branches.py --client $(CLIENT) --keep 4 --cleanup
+	@.venv\Scripts\python scripts\rotate_branches.py --client $(CLIENT) --cleanup
+endif
+else
+	@.venv\Scripts\python scripts\rotate_branches.py --all-clients --cleanup
 endif
 
 # ── rebuild-branches ─────────────────────────────────────
@@ -414,4 +438,4 @@ endif
 	@echo ============================================
 endif
 
-.PHONY: help setup crawl-all crawl sync full-sync bootstrap-embed chromadb chromadb-all status test server add-client docs verify recall save-investigation start stop hti-migrate hti-index hti-status hti-setup benchmark benchmark-v1 benchmark-quick benchmark-report check-freshness rotate-branches rebuild-branches
+.PHONY: help setup crawl-all crawl sync full-sync bootstrap-embed chromadb chromadb-all restamp status test server add-client docs verify recall save-investigation start stop hti-migrate hti-index hti-status hti-setup benchmark benchmark-v1 benchmark-quick benchmark-report check-freshness rotate-branches rebuild-branches

@@ -240,6 +240,9 @@ def _get_bm25_index(vectors_dir: Path):
 
     all_chunks = []
     for jf in sorted(vectors_dir.glob("*.json")):
+        # Skip overlay manifest sidecars -- they are dicts, not chunk lists
+        if jf.name.endswith(".manifest.json"):
+            continue
         try:
             with open(jf, 'r', encoding='utf-8') as f:
                 data = json.load(f)
@@ -324,6 +327,48 @@ def _reciprocal_rank_fusion(
 _chromadb_clients: dict = {}  # vectors_path -> chromadb.PersistentClient
 _chromadb_collections: dict = {}  # vectors_path -> {col_name: Collection}
 
+# ---------------------------------------------------------------------------
+# Branch overlay manifests (mtime-cached so the long-running MCP server
+# notices rebuilds without restarting)
+# ---------------------------------------------------------------------------
+_overlay_manifest_cache: dict = {}  # vectors_path -> {col_name: (mtime_ns, manifest)}
+
+# Extra base results requested when shadow filtering may consume hits
+OVERLAY_BASE_RESULT_BUFFER = 10
+
+
+def _get_overlay_manifest(vectors_path: str, col_name: str) -> tuple[dict | None, bool]:
+    """Return (manifest, rebuilt) for a collection; manifest is None for plain ones.
+
+    Re-stats the manifest file on every call (cheap) so a populate run
+    that rebuilds an overlay is picked up by the next query.  `rebuilt`
+    is True when the manifest changed (or disappeared) since it was last
+    seen -- the signal that populate swapped the underlying collection
+    and any cached Collection object is stale.
+    """
+    cache = _overlay_manifest_cache.setdefault(vectors_path, {})
+    mpath = Path(vectors_path) / f"{col_name}.manifest.json"
+    try:
+        mtime = mpath.stat().st_mtime_ns
+    except OSError:
+        rebuilt = col_name in cache  # manifest removed -> rebuilt as full
+        cache.pop(col_name, None)
+        return None, rebuilt
+
+    cached = cache.get(col_name)
+    if cached is not None and cached[0] == mtime:
+        return cached[1], False
+
+    rebuilt = cached is not None  # manifest (re)written since last seen
+    try:
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None, rebuilt
+    if not isinstance(manifest, dict) or manifest.get("mode") != "overlay":
+        manifest = None
+    cache[col_name] = (mtime, manifest)
+    return manifest, rebuilt
+
 
 def query_memory(
     client: str,
@@ -376,7 +421,8 @@ def query_memory(
                 _chromadb_collections[vectors_path] = col_map
 
             col_map = _chromadb_collections[vectors_path]
-            col_names = list(col_map.keys())
+            # __staging collections are mid-populate artifacts -- never query
+            col_names = [n for n in col_map if not str(n).endswith("__staging")]
 
             # Filter collections by branch name when a branch is specified
             if branch and col_names:
@@ -398,18 +444,48 @@ def query_memory(
                     where_filter["file_type"] = filter_type
 
                 query_args = where_filter if where_filter else None
-                col_objects = [col_map[n] for n in col_names]
+                base_n = max(top_k, 20)
 
-                def _query_one(collection):
-                    """Query a single pre-fetched collection."""
+                # Build query plans: each branch-matched collection is queried
+                # as-is; overlay collections (manifest present) additionally
+                # query their base, hiding shadowed files.  All-branch queries
+                # (branch=None) never expand to bases -- unchanged behavior.
+                # Plan tuple: (collection, n_results, shadow_set, branch_label)
+                # where branch_label is set only for base-of-overlay queries.
+                query_plans = []
+                for name in col_names:
+                    manifest, rebuilt = _get_overlay_manifest(vectors_path, name)
+                    if rebuilt:
+                        # populate swapped the collection underneath us --
+                        # the cached Collection object points at a deleted
+                        # collection and must be re-fetched
+                        try:
+                            from ingest.fast_embed import get_chromadb_ef
+                            col_map[name] = client_db.get_collection(
+                                name, embedding_function=get_chromadb_ef())
+                        except Exception:
+                            pass
+                    query_plans.append((col_map[name], base_n, None, None))
+                    if not branch or not manifest:
+                        continue
+                    base_col = col_map.get(manifest.get("base_collection", ""))
+                    if base_col is None:
+                        continue
+                    shadow = set(manifest.get("shadowed_files") or [])
+                    n_results = base_n + (OVERLAY_BASE_RESULT_BUFFER if shadow else 0)
+                    query_plans.append((base_col, n_results, shadow, branch))
+
+                def _query_one(plan):
+                    """Query one collection per its plan. Returns (hits, is_base)."""
+                    collection, n_results, shadow, branch_label = plan
                     try:
                         results = collection.query(
                             query_embeddings=[query_embedding],
-                            n_results=max(top_k, 20),
+                            n_results=n_results,
                             where=query_args,
                         )
                     except Exception:
-                        return []
+                        return [], branch_label is not None
 
                     hits = []
                     if results and results.get("documents"):
@@ -423,7 +499,11 @@ def query_memory(
                             rp = meta.get("repo", "")
                             br = meta.get("branch", "default")
                             ls = meta.get("line_start")
-                            hits.append({
+                            if shadow is not None and fp in shadow:
+                                # Overlay (or deletion) owns this file -- the
+                                # base version must not leak into the branch
+                                continue
+                            hit = {
                                 "text": doc,
                                 "file_path": fp,
                                 "repo": rp,
@@ -434,14 +514,38 @@ def query_memory(
                                 "file_type": meta.get("file_type", "unknown"),
                                 "line_start": int(ls) if ls is not None else None,
                                 "source_citation": f"[Source: {fp} | repo: {rp} | branch: {br} | relevance: {round(rel * 100, 1)}%]",
-                            })
-                    return hits
+                            }
+                            if branch_label is not None:
+                                # Shared content served from the base for a
+                                # branch query: label with the queried branch,
+                                # keep the true origin in inherited_from
+                                hit["branch"] = branch_label
+                                hit["inherited_from"] = br
+                                hit["source_citation"] = (
+                                    f"[Source: {fp} | repo: {rp} | "
+                                    f"branch: {branch_label} (shared with {br}) | "
+                                    f"relevance: {round(rel * 100, 1)}%]")
+                            hits.append(hit)
+                    return hits, branch_label is not None
 
-                # Query all collections in parallel
-                all_results = []
-                with ThreadPoolExecutor(max_workers=min(len(col_objects), 16)) as pool:
-                    for hits in pool.map(_query_one, col_objects):
-                        all_results.extend(hits)
+                # Query all plans in parallel
+                own_results, base_results = [], []
+                with ThreadPoolExecutor(max_workers=min(len(query_plans), 16)) as pool:
+                    for hits, is_base in pool.map(_query_one, query_plans):
+                        (base_results if is_base else own_results).extend(hits)
+
+                # Prefer-overlay dedupe: if the same file appears in both the
+                # overlay and its base, the overlay hit wins.  Keeps the read
+                # path correct even before the next populate refreshes the
+                # manifest after an incremental sync.
+                if base_results:
+                    own_keys = {(h["repo"], h["file_path"]) for h in own_results}
+                    base_results = [
+                        h for h in base_results
+                        if (h["repo"], h["file_path"]) not in own_keys
+                    ]
+
+                all_results = own_results + base_results
 
                 # Sort by relevance and keep top-20 for RRF fusion
                 all_results.sort(key=lambda r: r["relevance_pct"], reverse=True)
