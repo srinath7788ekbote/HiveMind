@@ -180,6 +180,58 @@ class TestSearchFilesMissing(HiveMindTestCase):
         self.assertEqual(results, [])
 
 
+class TestSearchFilesFallback(HiveMindTestCase):
+    """When entities.json is missing/incomplete, search_files scans the repos.
+
+    Reproduces the bug where a targeted/incremental crawl leaves entities.json
+    holding only its own scope, so a repo absent from it returned nothing.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # Client config pointing at a fixture repo; NO entities.json written.
+        client_dir = self.test_dir / "clients" / "testclient"
+        client_dir.mkdir(parents=True, exist_ok=True)
+        (client_dir / "repos.yaml").write_text(
+            "client_name: testclient\n"
+            "repos:\n"
+            "  - name: harness-repo\n"
+            f'    path: "{FAKE_HARNESS_REPO.as_posix()}"\n'
+            "    type: cicd\n"
+            "    branches:\n"
+            "      - main\n",
+            encoding="utf-8",
+        )
+
+    def _search(self, **kwargs):
+        import tools.search_files as mod
+        original_root = mod.PROJECT_ROOT
+        mod.PROJECT_ROOT = self.test_dir
+        try:
+            return mod.search_files(client="testclient", **kwargs)
+        finally:
+            mod.PROJECT_ROOT = original_root
+
+    def test_fallback_finds_files_without_entities(self):
+        results = self._search(query="deploy_audit")
+        paths = [r.get("path") or r.get("file", "") for r in results]
+        self.assertTrue(any("deploy_audit" in p for p in paths),
+                        f"expected deploy_audit in {paths}")
+
+    def test_fallback_respects_repo_filter(self):
+        results = self._search(query="pipeline", repo="harness-repo")
+        self.assertGreater(len(results), 0)
+        self.assertTrue(all(r.get("repo") == "harness-repo" for r in results))
+
+    def test_fallback_unknown_repo_returns_empty(self):
+        results = self._search(query="pipeline", repo="does-not-exist")
+        self.assertEqual(results, [])
+
+    def test_fallback_no_match_returns_empty(self):
+        results = self._search(query="zzz_nonexistent_qwerty")
+        self.assertEqual(results, [])
+
+
 class TestLoadConfig(HiveMindTestCase):
     """Tests for _load_config() YAML parsing."""
 

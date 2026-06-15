@@ -242,3 +242,60 @@ class TestCheckoutSafety:
         if index_path.exists():
             index = json.loads(index_path.read_text(encoding="utf-8"))
             assert "no_such_branch" not in json.dumps(index)
+
+
+# ---------------------------------------------------------------------------
+# entities.json merge — a targeted/incremental crawl must not clobber the
+# global entities index that search_files / get_secret_flow / impact_analysis read.
+# ---------------------------------------------------------------------------
+
+class TestMergeEntities:
+
+    def _write(self, tmp_path, data):
+        import json
+        p = tmp_path / "entities.json"
+        p.write_text(json.dumps(data), encoding="utf-8")
+        return str(p)
+
+    def _ent(self, repo, branch, file):
+        return {"name": file.split("/")[-1], "type": "yaml",
+                "file": file, "repo": repo, "branch": branch}
+
+    def test_no_existing_returns_new(self, tmp_path):
+        new = [self._ent("r1", "main", "a.yaml")]
+        out = crawl_repos._merge_entities(
+            str(tmp_path / "missing.json"), new, {("r1", "main")}, incremental=False)
+        assert out == new
+
+    def test_full_crawl_replaces_combo_keeps_others(self, tmp_path):
+        existing = [
+            self._ent("r1", "main", "old.yaml"),   # same combo as crawl -> dropped
+            self._ent("r2", "main", "keep.yaml"),   # other repo -> kept
+            self._ent("r1", "dev", "keepbranch.yaml"),  # other branch -> kept
+        ]
+        path = self._write(tmp_path, existing)
+        new = [self._ent("r1", "main", "fresh.yaml")]
+        out = crawl_repos._merge_entities(path, new, {("r1", "main")}, incremental=False)
+
+        files = {(e["repo"], e["branch"], e["file"]) for e in out}
+        assert ("r1", "main", "fresh.yaml") in files     # new combo content
+        assert ("r1", "main", "old.yaml") not in files   # old combo content dropped
+        assert ("r2", "main", "keep.yaml") in files      # untouched repo preserved
+        assert ("r1", "dev", "keepbranch.yaml") in files  # untouched branch preserved
+
+    def test_incremental_upserts_per_file(self, tmp_path):
+        existing = [
+            self._ent("r1", "main", "changed.yaml"),
+            self._ent("r1", "main", "unchanged.yaml"),
+            self._ent("r2", "main", "other.yaml"),
+        ]
+        path = self._write(tmp_path, existing)
+        # changed.yaml re-classified (e.g. type changed), unchanged.yaml not touched
+        new = [{"name": "changed.yaml", "type": "terraform",
+                "file": "changed.yaml", "repo": "r1", "branch": "main"}]
+        out = crawl_repos._merge_entities(path, new, {("r1", "main")}, incremental=True)
+
+        by = {(e["repo"], e["branch"], e["file"]): e for e in out}
+        assert by[("r1", "main", "changed.yaml")]["type"] == "terraform"  # upserted
+        assert ("r1", "main", "unchanged.yaml") in by   # survived incremental
+        assert ("r2", "main", "other.yaml") in by       # other repo survived

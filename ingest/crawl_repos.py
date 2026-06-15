@@ -128,6 +128,49 @@ def _seed_sync_state(client: str, repos: list[dict], mem_dir: Path):
     state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
+def _merge_entities(
+    entities_path: str,
+    new_entities: list[dict],
+    crawled_combos: set[tuple[str, str]],
+    incremental: bool,
+) -> list[dict]:
+    """Merge freshly-crawled entities into the existing entities.json contents.
+
+    - Full crawl of a (repo, branch): replace ALL of that combo's prior entries
+      with the freshly classified set (so deletions are reflected), and keep
+      every other repo/branch untouched.
+    - Incremental crawl (changed_files): upsert per (repo, branch, file) so the
+      unchanged files' entities survive.
+
+    This prevents a targeted/incremental crawl from clobbering the global
+    entities index that search_files / get_secret_flow / impact_analysis read.
+    """
+    existing: list[dict] = []
+    p = Path(entities_path)
+    if p.exists():
+        try:
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                existing = [e for e in loaded if isinstance(e, dict)]
+        except (json.JSONDecodeError, OSError):
+            existing = []
+
+    if not existing:
+        return new_entities
+
+    if incremental:
+        # Upsert by (repo, branch, file)
+        by_key = {(e.get("repo"), e.get("branch"), e.get("file")): e for e in existing}
+        for e in new_entities:
+            by_key[(e.get("repo"), e.get("branch"), e.get("file"))] = e
+        return list(by_key.values())
+
+    # Full crawl: drop prior entries for the combos we just rebuilt, keep the rest
+    kept = [e for e in existing
+            if (e.get("repo"), e.get("branch")) not in crawled_combos]
+    return kept + new_entities
+
+
 def crawl(
     client: str,
     config_path: str,
@@ -187,6 +230,7 @@ def crawl(
     total_edges = 0
     total_files = 0
     all_entities = []
+    crawled_combos: set[tuple[str, str]] = set()  # (repo, branch) processed this run
     repos_processed = 0
 
     for repo_config in repos:
@@ -310,6 +354,7 @@ def crawl(
                 branch_index.mark_indexed(repo_name, branch, commit_hash)
 
                 # Collect entities
+                crawled_combos.add((repo_name, branch))
                 for clf in classifications:
                     if clf["classification"] not in ("skip", "unknown"):
                         all_entities.append({
@@ -328,7 +373,13 @@ def crawl(
 
         repos_processed += 1
 
-    # Save entities
+    # Save entities -- MERGE into the existing entities.json rather than
+    # overwriting.  A targeted/incremental crawl (one repo/branch) must not
+    # erase entities for repos/branches it didn't touch (search_files,
+    # get_secret_flow and impact_analysis all read this global file).
+    all_entities = _merge_entities(
+        entities_path, all_entities, crawled_combos, incremental=bool(changed_files),
+    )
     with open(entities_path, 'w', encoding='utf-8') as f:
         json.dump(all_entities, f, indent=2)
 

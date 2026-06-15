@@ -40,35 +40,46 @@ def search_files(
         list[dict] — matching files with path, type, repo, branch info.
     """
     entities_path = PROJECT_ROOT / "memory" / client / "entities.json"
-    if not entities_path.exists():
-        return []
-
-    with open(entities_path, "r", encoding="utf-8") as f:
-        entities = json.load(f)
-
-    # entities.json is a flat list of entity dicts (not a dict with a "files" key)
-    files = entities if isinstance(entities, list) else entities.get("files", [])
     results = []
 
-    for file_entry in files:
-        # Apply filters
-        file_path = file_entry.get("file", file_entry.get("path", ""))
-        if query and query.lower() not in file_path.lower():
-            continue
+    if entities_path.exists():
+        try:
+            with open(entities_path, "r", encoding="utf-8") as f:
+                entities = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            entities = []
 
-        if file_type and file_entry.get("type", "") != file_type:
-            continue
+        # entities.json is a flat list of entity dicts (not a dict with a "files" key)
+        files = entities if isinstance(entities, list) else entities.get("files", [])
 
-        if repo and file_entry.get("repo", "") != repo:
-            continue
+        for file_entry in files:
+            # Apply filters
+            file_path = file_entry.get("file", file_entry.get("path", ""))
+            if query and query.lower() not in file_path.lower():
+                continue
 
-        if branch and file_entry.get("branch", "") != branch:
-            continue
+            if file_type and file_entry.get("type", "") != file_type:
+                continue
 
-        results.append(file_entry)
+            if repo and file_entry.get("repo", "") != repo:
+                continue
 
-        if len(results) >= limit:
-            break
+            if branch and file_entry.get("branch", "") != branch:
+                continue
+
+            results.append(file_entry)
+
+            if len(results) >= limit:
+                break
+
+    # Fallback: entities.json is derived from the last crawl and can be
+    # incomplete (a targeted/incremental crawl only writes its own scope).
+    # When it yields nothing, scan the repos on disk so callers still get hits.
+    if not results:
+        results = search_files_in_repos(
+            client=client, query=query, file_type=file_type,
+            repo=repo, branch=branch, limit=limit,
+        )
 
     return results
 
