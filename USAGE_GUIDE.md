@@ -805,31 +805,9 @@ Use Python 3.12 or 3.13 — ChromaDB does not support Python 3.14+.
 
 ### All 23 MCP Tools
 
-```
-hivemind_get_active_client     Get current client context
-hivemind_get_active_branch     Get current branch context
-hivemind_query_memory          3-stage hybrid search (BM25/ChromaDB → RRF → FlashRank)
-hivemind_query_expand          Budgeted multi-query retrieval (HyDE/decomposition, ≤4 variants)
-hivemind_query_graph           Entity relationship graph traversal
-hivemind_dependency_query      Graph-first dependency lane (vector enrichment attached)
-hivemind_get_entity            Entity lookup by name
-hivemind_search_files          File search by name/type/repo
-hivemind_get_pipeline          Harness pipeline deep parse
-hivemind_get_secret_flow       Secret lifecycle trace
-hivemind_impact_analysis       Blast radius assessment
-hivemind_diff_branches         Branch diff comparison
-hivemind_list_branches         Branch listing with tiers
-hivemind_check_branch          Branch validation
-hivemind_ensure_fresh          Check branch freshness vs remote
-hivemind_set_client            Switch client context
-hivemind_write_file            Write file (branch-protected)
-hivemind_read_file             Read file content from repo
-hivemind_propose_edit          Propose/apply file edits
-hivemind_save_investigation    Save investigation to memory
-hivemind_recall_investigation  Search past investigations
-hivemind_hti_get_skeleton      Get YAML/HCL file skeleton (structural)
-hivemind_hti_fetch_nodes       Fetch content at specific node paths
-```
+See the [All 23 MCP Tools Reference](#all-23-mcp-tools-reference) table
+above — one canonical list per document, so the cheat sheet can't drift
+out of sync with it. (Definitions: `hivemind_mcp/tools/core.py`.)
 
 ### Make Commands Cheat Sheet
 

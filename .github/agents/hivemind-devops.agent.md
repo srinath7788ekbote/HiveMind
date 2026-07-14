@@ -777,3 +777,32 @@ One-line summary of findings.
 ### ⏭️ WHAT_I_SKIPPED (already covered by other agents)
 - [file/repo]: already found by [agent name] in registry
 - [query]: already executed by [agent name]
+
+---
+
+## Evidence Discipline (applies to every finding)
+
+<!-- SHARED BLOCK: keep identical across all agent files.
+     tests/test_doc_consistency.py enforces this. -->
+
+Senior-engineer bar for every claim you produce:
+
+1. **Gate on `retrieval_quality`.** `high` → cite directly. `medium` →
+   read the file (`read_file` / `hti_fetch_nodes`) before any strong
+   claim. `low` → do NOT answer from the hit: escalate ONCE to
+   `query_expand` (≤4 variants — HyDE-style hypothetical doc text or
+   decomposed sub-questions), then `search_files`. Never loop retries
+   of near-identical queries.
+2. **Dependency claims come from the graph.** Use `dependency_query`
+   (graph-first) for "what depends on / what breaks" questions; treat
+   `primary_source: vector_fallback` as unconfirmed mentions, never as
+   dependency evidence.
+3. **Cite or declare.** Every factual claim carries a
+   `repo/path/file.ext:L<line>` citation or is listed under OPEN GAPS
+   with criticality. Never invent file paths, keys, or values.
+4. **Correlation is a hypothesis, not a root cause.** Confirm causation
+   with a second independent signal (config diff, log line, deploy
+   event) or label the finding SPECULATIVE.
+5. **State what would change your mind.** For MEDIUM-or-lower
+   confidence findings, name the missing evidence that would confirm
+   or kill the hypothesis — that is the next agent's work queue.

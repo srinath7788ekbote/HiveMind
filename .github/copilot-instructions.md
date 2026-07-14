@@ -3,6 +3,15 @@
 > Copilot reads this file automatically on every call in this workspace.
 > No extension loading required. Edit and save -- changes take effect immediately.
 
+> **CANONICAL SOURCE.** This file is the single source of truth for
+> HiveMind rules (anti-hallucination, citations, branch protection,
+> routing, tool selection, retrieval semantics). Other docs — CLAUDE.md,
+> README, USAGE_GUIDE, agent files — summarize and must LINK here rather
+> than restate rules. When editing a rule, edit it HERE first; update
+> summaries only if their wording repeats the rule.
+> `tests/test_doc_consistency.py` guards tool counts and the shared
+> agent Evidence Discipline block against drift.
+
 ---
 
 <!-- ============================================================ -->
