@@ -31,6 +31,8 @@ help:
 	@echo    make chromadb CLIENT=xxx Populate ChromaDB (one client)
 	@echo    make chromadb-all       Populate ChromaDB for all discovered clients
 	@echo    make restamp CLIENT=xxx  Stamp legacy collections in place (no re-embed)
+	@echo    make gc                 Show reclaimable disk space (dry-run)
+	@echo    make gc APPLY=1         Reclaim disk (orphans, stale HTI, VACUUM)
 	@echo    make status             Show KB status (all clients)
 	@echo    make status CLIENT=xxx  Show KB status (one client)
 	@echo    make test               Run test suite
@@ -312,6 +314,25 @@ save-investigation:
 chromadb-all:
 	@.venv\Scripts\python scripts\populate_all_chromadb.py
 
+# ── gc ───────────────────────────────────────────────────
+# Reclaim disk: quarantine orphaned Chroma segment dirs, prune stale HTI
+# branches + embed_state files, VACUUM chroma.sqlite3 and hti.sqlite.
+# Dry-run by default; APPLY=1 to execute.
+gc:
+ifdef CLIENT
+ifdef APPLY
+	@.venv\Scripts\python scripts\gc_memory.py --client $(CLIENT) --apply
+else
+	@.venv\Scripts\python scripts\gc_memory.py --client $(CLIENT)
+endif
+else
+ifdef APPLY
+	@.venv\Scripts\python scripts\gc_memory.py --apply
+else
+	@.venv\Scripts\python scripts\gc_memory.py
+endif
+endif
+
 # ── start ────────────────────────────────────────────────
 start:
 	@start_hivemind.bat
@@ -444,4 +465,4 @@ endif
 	@echo ============================================
 endif
 
-.PHONY: help setup crawl-all crawl sync full-sync bootstrap-embed chromadb chromadb-all restamp status test server add-client docs verify recall save-investigation start stop hti-migrate hti-index hti-status hti-setup benchmark benchmark-v1 benchmark-quick benchmark-report check-freshness rotate-branches rebuild-branches
+.PHONY: help setup crawl-all crawl sync full-sync bootstrap-embed chromadb chromadb-all gc restamp status test server add-client docs verify recall save-investigation start stop hti-migrate hti-index hti-status hti-setup benchmark benchmark-v1 benchmark-quick benchmark-report check-freshness rotate-branches rebuild-branches
