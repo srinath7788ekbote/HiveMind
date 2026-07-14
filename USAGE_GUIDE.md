@@ -629,7 +629,14 @@ Result fields: `rrf_score` (fusion confidence — high when both methods agree),
 
 Both search backends are always used together. ChromaDB is better at understanding synonyms and related concepts (e.g., searching "memory limits" also finds "resource requests"). BM25 is better for exact matches.
 
+BM25 is served from a persisted SQLite FTS5 index (`memory/<client>/vectors/bm25_fts.sqlite3`) — searches take ~100ms with near-zero RAM, instead of loading every JSON chunk file into memory per process. The index refreshes itself: incrementally after every populate/sync, and lazily at query time when a chunk JSON changes. `python scripts/build_bm25_fts.py` warms it manually (e.g. for a brand-new client before the first query). Query embeddings are also cached per query text, so repeated phrasings skip the embedding step.
+
 Run `make chromadb CLIENT=x` once to populate ChromaDB from existing JSON data. After that, `make sync` keeps both in sync.
+
+**Optional retrieval upgrades** (all local, no paid services, defaults unchanged):
+- `HIVEMIND_EMBED_MODEL=<sentence-transformers model>` — swap the embedding model (e.g. `BAAI/bge-small-en-v1.5`). Triggers a full re-embed on the next populate; benchmark with `make benchmark` before committing.
+- `HIVEMIND_RERANK_MODEL=<flashrank model>` — swap the FlashRank reranker.
+- `contextual_embeddings: true` in a client's `repos.yaml` — embed each chunk with a templated situating context (Anthropic Contextual Retrieval, LLM-free). One-time full re-embed of that client on the next populate; run overnight.
 
 ### Branch overlay dedup
 

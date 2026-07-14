@@ -1210,6 +1210,33 @@ Result fields:
 
 Dependency: `flashrank>=0.2.9` (lazy-loaded singleton, ~50MB model downloaded on first use).
 
+**BM25 backend**: served from a persisted SQLite FTS5 index
+(`memory/<client>/vectors/bm25_fts.sqlite3`, module `ingest/bm25_fts.py`) —
+zero resident RAM, ~100ms searches. The index refreshes incrementally at the
+end of every populate run and lazily at query time when a JSON chunk file's
+(mtime, size) signature changes; `python scripts/build_bm25_fts.py` warms it
+manually. The legacy in-RAM rank_bm25 path is retained only as a fallback for
+Pythons without FTS5. Query embeddings are LRU-cached per query text
+(`ingest/fast_embed.py:embed_query`), so repeated phrasings skip the ~200ms
+embed.
+
+**Model configuration** (env vars, defaults unchanged; local-only, no paid
+services): `HIVEMIND_EMBED_MODEL` swaps the embedding model to any local
+sentence-transformers model (changes the embedding-model stamp → full
+re-embed on the next populate; a different vector dimension additionally
+requires dropping collections first). `HIVEMIND_RERANK_MODEL` swaps the
+FlashRank reranker model.
+
+**Contextual embedding prefixes** (per-client `contextual_embeddings: true`
+in `repos.yaml`, or `--contextual`/`--no-contextual` on
+`populate_chromadb.py`; default OFF): chunks embed as
+`<templated situating context>\n\n<chunk text>` (Anthropic Contextual
+Retrieval, LLM-free — context is templated from structural chunk metadata by
+`ingest/context_prefix.py`). Stored documents, JSON files, and BM25 stay
+plain, and queries embed without a prefix. Enabling suffixes the model stamp
+with `+ctx1`, triggering a one-time full re-embed of that client on the next
+populate.
+
 ### Structural Chunking
 
 YAML and HCL files are chunked by structural boundaries via `ingest/chunkers/structural_chunker.py`:
