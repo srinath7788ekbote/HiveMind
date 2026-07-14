@@ -41,10 +41,10 @@ class TestMCPServerImports(unittest.TestCase):
         self.assertIsNotNone(mcp_server)
         self.assertEqual(mcp_server.name, "hivemind")
 
-    def test_tool_registry_has_70_tools(self):
-        """TOOL_REGISTRY contains exactly 70 tools (21 HiveMind + 25 Hawkeye + 24 Sherlock)."""
+    def test_tool_registry_has_72_tools(self):
+        """TOOL_REGISTRY contains exactly 72 tools (23 HiveMind + 25 Hawkeye + 24 Sherlock)."""
         from hivemind_mcp.hivemind_server import TOOL_REGISTRY
-        self.assertEqual(len(TOOL_REGISTRY), 70)
+        self.assertEqual(len(TOOL_REGISTRY), 72)
 
     def test_tool_registry_all_callable(self):
         """Every entry in TOOL_REGISTRY is callable."""
@@ -57,7 +57,9 @@ class TestMCPServerImports(unittest.TestCase):
         from hivemind_mcp.hivemind_server import TOOL_REGISTRY
         expected = [
             "hivemind_query_memory",
+            "hivemind_query_expand",
             "hivemind_query_graph",
+            "hivemind_dependency_query",
             "hivemind_get_entity",
             "hivemind_search_files",
             "hivemind_get_pipeline",
@@ -136,7 +138,7 @@ class TestMCPSelfTest(unittest.TestCase):
             cwd=str(PROJECT_ROOT),
             timeout=30,
         )
-        self.assertIn("21/21", result.stdout)
+        self.assertIn("23/23", result.stdout)
 
 
 class TestGetActiveClientTool(unittest.TestCase):

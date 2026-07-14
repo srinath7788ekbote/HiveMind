@@ -378,27 +378,22 @@ def _get_overlay_manifest(vectors_path: str, col_name: str) -> tuple[dict | None
     return manifest, rebuilt
 
 
-def query_memory(
+def _retrieve_fused_candidates(
     client: str,
     query: str,
     branch: str = None,
     filter_type: str = None,
-    top_k: int = 5,
+    n_candidates: int = 20,
 ) -> list[dict]:
     """
-    Search the vector store for chunks matching the query.
+    Run hybrid retrieval (ChromaDB semantic + BM25 keyword) and fuse the
+    two ranked lists with Reciprocal Rank Fusion.
 
-    Args:
-        client: Client name.
-        query: Search query text.
-        branch: Optional branch filter.
-        filter_type: Optional file type filter (e.g., "terraform", "pipeline").
-        top_k: Number of results to return.
-
-    Returns:
-        List of result dicts with keys:
-            text, file_path, repo, branch, relevance_pct, chunk_index, file_type,
-            source_citation  (pre-formatted citation string for agent responses)
+    Returns the fused candidate list (top-20, pre-rerank) with rrf_score
+    set on every result.  This is the shared stage-1+2 of the retrieval
+    pipeline, reused by query_memory (single query) and query_expand
+    (multi-query fan-out, which fuses candidates across variants before
+    a single rerank pass).
     """
     mem_dir = PROJECT_ROOT / "memory" / client
 
@@ -459,7 +454,7 @@ def query_memory(
                     where_filter["file_type"] = filter_type
 
                 query_args = where_filter if where_filter else None
-                base_n = max(top_k, 20)
+                base_n = max(n_candidates, 20)
 
                 # Build query plans: each branch-matched collection is queried
                 # as-is; overlay collections (manifest present) additionally
@@ -639,24 +634,111 @@ def query_memory(
     # ------------------------------------------------------------------
     if chroma_results and bm25_results:
         fused = _reciprocal_rank_fusion([chroma_results, bm25_results])
-        # Keep top-20 for reranker input (more candidates = better reranking)
-        rerank_candidates = fused[:20]
-        # Rerank with FlashRank cross-encoder, return top_n
-        return _rerank_with_flashrank(query, rerank_candidates, top_n=top_k)
+        # Keep top-N for reranker input (more candidates = better reranking)
+        return fused[:n_candidates]
     elif chroma_results:
         # BM25 unavailable — return ChromaDB results with RRF metadata
-        for r in chroma_results:
-            r["rrf_score"] = round(1.0 / (60 + chroma_results.index(r) + 1), 6)
+        for rank, r in enumerate(chroma_results):
+            r["rrf_score"] = round(1.0 / (60 + rank + 1), 6)
             r["retrieval_method"] = "hybrid_rrf"
-        return _rerank_with_flashrank(query, chroma_results, top_n=top_k)
+        return chroma_results[:n_candidates]
     elif bm25_results:
         # ChromaDB unavailable — return BM25 results with RRF metadata
-        for r in bm25_results:
-            r["rrf_score"] = round(1.0 / (60 + bm25_results.index(r) + 1), 6)
+        for rank, r in enumerate(bm25_results):
+            r["rrf_score"] = round(1.0 / (60 + rank + 1), 6)
             r["retrieval_method"] = "hybrid_rrf"
-        return _rerank_with_flashrank(query, bm25_results, top_n=top_k)
+        return bm25_results[:n_candidates]
     else:
         return []
+
+
+# ---------------------------------------------------------------------------
+# Confidence-gated retrieval: quality labels derived from flashrank_score
+# ---------------------------------------------------------------------------
+# The reranker (ms-marco-MiniLM-L-12-v2) emits sigmoid scores in (0, 1)
+# with a strongly bimodal distribution on infra content: genuine matches
+# land well above 0.5 while vocabulary-mismatch noise sits below ~0.05.
+# Thresholds are env-tunable because HIVEMIND_RERANK_MODEL is swappable
+# and other rerankers have different score distributions.
+DEFAULT_QUALITY_HIGH_THRESHOLD = 0.50
+DEFAULT_QUALITY_LOW_THRESHOLD = 0.05
+
+
+def _quality_thresholds() -> tuple[float, float]:
+    """Return (high, low) flashrank_score thresholds, env-overridable."""
+    def _read(env_name: str, default: float) -> float:
+        try:
+            return float(os.environ.get(env_name, "").strip() or default)
+        except ValueError:
+            return default
+
+    high = _read("HIVEMIND_RERANK_HIGH_THRESHOLD", DEFAULT_QUALITY_HIGH_THRESHOLD)
+    low = _read("HIVEMIND_RERANK_LOW_THRESHOLD", DEFAULT_QUALITY_LOW_THRESHOLD)
+    if low > high:
+        low = high
+    return high, low
+
+
+def _annotate_retrieval_quality(results: list[dict]) -> list[dict]:
+    """Add a retrieval_quality label (high/medium/low/unscored) per result.
+
+    Gating contract for agents:
+      high     — trust the hit; cite it directly
+      medium   — usable but verify against the file before strong claims
+      low      — likely vocabulary mismatch; widen with query_expand or
+                 decompose the question instead of answering from this hit
+      unscored — reranker unavailable (retrieval_method ends in
+                 no_rerank); treat as medium at best
+    """
+    high, low = _quality_thresholds()
+    for r in results:
+        score = r.get("flashrank_score")
+        if score is None:
+            r["retrieval_quality"] = "unscored"
+        elif score >= high:
+            r["retrieval_quality"] = "high"
+        elif score >= low:
+            r["retrieval_quality"] = "medium"
+        else:
+            r["retrieval_quality"] = "low"
+    return results
+
+
+def query_memory(
+    client: str,
+    query: str,
+    branch: str = None,
+    filter_type: str = None,
+    top_k: int = 5,
+) -> list[dict]:
+    """
+    Search the vector store for chunks matching the query.
+
+    Pipeline: ChromaDB + BM25 (top-20 each) → RRF fusion (k=60) →
+    FlashRank cross-encoder rerank → top_k with quality labels.
+
+    Args:
+        client: Client name.
+        query: Search query text.
+        branch: Optional branch filter.
+        filter_type: Optional file type filter (e.g., "terraform", "pipeline").
+        top_k: Number of results to return.
+
+    Returns:
+        List of result dicts with keys:
+            text, file_path, repo, branch, relevance_pct, chunk_index, file_type,
+            rrf_score, flashrank_score, retrieval_method,
+            retrieval_quality  (high/medium/low/unscored — confidence gate),
+            source_citation  (pre-formatted citation string for agent responses)
+    """
+    candidates = _retrieve_fused_candidates(
+        client, query, branch=branch, filter_type=filter_type,
+        n_candidates=max(top_k, 20),
+    )
+    if not candidates:
+        return []
+    reranked = _rerank_with_flashrank(query, candidates, top_n=top_k)
+    return _annotate_retrieval_quality(reranked)
 
 
 def main():
@@ -686,7 +768,10 @@ def main():
 
     print(f"Found {len(results)} results:\n")
     for i, r in enumerate(results, 1):
-        print(f"--- Result {i} (relevance: {r['relevance_pct']}%) ---")
+        quality = r.get("retrieval_quality", "unscored")
+        fr_score = r.get("flashrank_score")
+        fr_str = f" | flashrank: {fr_score}" if fr_score is not None else ""
+        print(f"--- Result {i} (relevance: {r['relevance_pct']}% | quality: {quality}{fr_str}) ---")
         print(f"File: {r['file_path']}")
         print(f"Repo: {r['repo']} | Branch: {r['branch']} | Type: {r['file_type']}")
         line_start = r.get('line_start')

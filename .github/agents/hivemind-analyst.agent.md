@@ -52,9 +52,10 @@ You are the **Analyst Agent** -- specialist in impact analysis, blast radius ass
 
 | Tool | When |
 |------|------|
-| `impact_analysis` | Primary tool -- finds all dependents of an entity |
-| `query_graph` | To traverse dependency relationships via BFS |
-| `query_memory` | To find references to the entity across all repos. Results are fused from BM25+ChromaDB via RRF, then reranked by FlashRank cross-encoder. Higher `flashrank_score` = more relevant to your specific query |
+| `dependency_query` | FIRST call for any dependency question -- graph-first traversal + one budgeted vector lookup. `primary_source: graph` = edges authoritative; `vector_fallback` = mentions only, NOT confirmed dependencies |
+| `impact_analysis` | Risk classification -- finds all dependents of an entity |
+| `query_graph` | To traverse dependency relationships via BFS (raw graph access) |
+| `query_memory` | To find references to the entity across all repos. Results are fused from BM25+ChromaDB via RRF, then reranked by FlashRank cross-encoder. Check `retrieval_quality`: `low` hits mean vocabulary mismatch -- escalate once to `query_expand`, never answer from them |
 | `search_files` | To find files that reference the entity |
 | `get_entity` | To get full details of the entity being analyzed |
 

@@ -29,6 +29,7 @@ from hivemind_mcp.hivemind_server import (
     _format_result,
     _run_with_timeout,
     hivemind_check_branch,
+    hivemind_dependency_query,
     hivemind_diff_branches,
     hivemind_ensure_fresh,
     hivemind_get_active_branch,
@@ -41,6 +42,7 @@ from hivemind_mcp.hivemind_server import (
     hivemind_impact_analysis,
     hivemind_list_branches,
     hivemind_propose_edit,
+    hivemind_query_expand,
     hivemind_query_graph,
     hivemind_query_memory,
     hivemind_read_file,
@@ -64,7 +66,9 @@ class TestToolsAreAsync(unittest.TestCase):
         hivemind_check_branch,
         hivemind_ensure_fresh,
         hivemind_query_memory,
+        hivemind_query_expand,
         hivemind_query_graph,
+        hivemind_dependency_query,
         hivemind_get_entity,
         hivemind_search_files,
         hivemind_get_pipeline,
@@ -91,12 +95,12 @@ class TestToolsAreAsync(unittest.TestCase):
                 f"{fn.__name__} is not async",
             )
 
-    def test_tool_count_is_21(self):
-        """21 HiveMind-core tool functions are imported and tested for async."""
-        self.assertEqual(len(self.TOOL_FUNCTIONS), 21)
+    def test_tool_count_is_23(self):
+        """23 HiveMind-core tool functions are imported and tested for async."""
+        self.assertEqual(len(self.TOOL_FUNCTIONS), 23)
 
-    def test_registry_has_70_tools(self):
-        self.assertEqual(len(TOOL_REGISTRY), 70)
+    def test_registry_has_72_tools(self):
+        self.assertEqual(len(TOOL_REGISTRY), 72)
 
     def test_registry_values_are_callable(self):
         for name, fn in TOOL_REGISTRY.items():

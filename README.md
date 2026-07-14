@@ -1,6 +1,6 @@
 # HiveMind — Local-First Multi-Agent SRE Assistant
 
-A local-first SRE knowledge assistant powered by GitHub Copilot Chat and Claude Agent. Index your infrastructure repos (Terraform, Harness, Helm, Spring Cloud Config, NewRelic) and query them through 7 specialist AI agents, 21 MCP tools, and 17 skills — no external APIs, no cloud dependencies, zero data leaving your machine.
+A local-first SRE knowledge assistant powered by GitHub Copilot Chat and Claude Agent. Index your infrastructure repos (Terraform, Harness, Helm, Spring Cloud Config, NewRelic) and query them through 7 specialist AI agents, 23 MCP tools, and 17 skills — no external APIs, no cloud dependencies, zero data leaving your machine.
 
 HiveMind uses a 3-stage hybrid retrieval pipeline — ChromaDB semantic search + BM25 keyword search (top-20 each), merged via Reciprocal Rank Fusion (RRF, k=60), then reranked by a FlashRank cross-encoder — plus HTI (HiveMind Tree Intelligence) for precise structural navigation of YAML/HCL files. YAML and HCL files are chunked by structural boundaries (pipeline stages, Terraform resource blocks, Helm service sections) for coherent retrieval. Benchmark: 90/90 (100%) accuracy on hard infrastructure questions.
 
@@ -118,12 +118,12 @@ For precise structural navigation, HTI provides exact YAML/HCL path-based lookup
 
 ### Copilot Chat vs Claude Agent
 
-HiveMind works with both GitHub Copilot Chat and Claude Agent in VS Code. Both have full access to all 21 MCP tools and 7 agents.
+HiveMind works with both GitHub Copilot Chat and Claude Agent in VS Code. Both have full access to all 23 MCP tools and 7 agents.
 
 | Feature                         | Copilot Chat | Claude Agent |
 | ------------------------------- | ------------ | ------------ |
 | HiveMind KB access              | Yes          | Yes          |
-| All 21 MCP tools                | Yes          | Yes          |
+| All 23 MCP tools                | Yes          | Yes          |
 | Sequential agent handoffs       | Yes          | Yes          |
 | Parallel subagent investigation | No           | Yes          |
 | Handoff chain buttons           | No           | Yes          |
@@ -233,7 +233,7 @@ HiveMind/
 │   ├── _example/repos.yaml         # Template — copy to get started
 │   └── <client>/repos.yaml         # Your client config
 ├── hivemind_mcp/
-│   ├── hivemind_server.py          # MCP server (21 tools)
+│   ├── hivemind_server.py          # MCP server (23 tools)
 │   └── hti/                        # HTI — structural retrieval engine
 │       ├── extractor.py            #   YAML/HCL tree extraction
 │       ├── indexer.py              #   Repo walking + SQLite indexing

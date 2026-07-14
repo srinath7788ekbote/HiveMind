@@ -32,7 +32,9 @@ from mcp.server.fastmcp import FastMCP
 # Import all existing HiveMind tools
 # ---------------------------------------------------------------------------
 from tools.query_memory import query_memory
+from tools.query_expand import query_expand
 from tools.query_graph import query_graph
+from tools.dependency_query import dependency_query
 from tools.get_entity import get_entity
 from tools.search_files import search_files
 from tools.get_pipeline import get_pipeline
@@ -160,6 +162,11 @@ async def hivemind_query_memory(
                        in both BM25 and ChromaDB)
     - flashrank_score: reranker relevance score (higher = more relevant
                        to the specific query)
+    - retrieval_quality: confidence gate derived from flashrank_score —
+                       'high' (trust and cite), 'medium' (verify against
+                       the file first), 'low' (vocabulary mismatch — do
+                       NOT answer from this hit), 'unscored' (reranker
+                       unavailable; treat as medium at best)
     - retrieval_method: 'hybrid_rrf_reranked' (normal) or
                         'hybrid_rrf_no_rerank' (FlashRank unavailable)
 
@@ -169,6 +176,11 @@ async def hivemind_query_memory(
 
     Use this tool FIRST for any question about infrastructure, pipelines,
     services, secrets, or environments.
+
+    Escalation: if the best result is 'low', do not widen by re-issuing
+    near-identical queries — call hivemind_query_expand once with up to 4
+    reformulations. For dependency/blast-radius questions, use
+    hivemind_dependency_query instead (graph-first).
 
     Args:
         client: Client name (e.g. "dfin"). Call get_active_client to find this.
@@ -185,6 +197,117 @@ async def hivemind_query_memory(
             branch=branch,
             filter_type=filter_type,
             top_k=top_k,
+        )
+        return _format_result(result)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+
+@mcp_server.tool()
+async def hivemind_query_expand(
+    client: str,
+    query: str,
+    variants: list = None,
+    branch: str = None,
+    filter_type: str = None,
+    top_k: int = 5,
+) -> str:
+    """Budgeted multi-query retrieval — query decomposition + HyDE as a tool.
+
+    Runs the original query PLUS up to 4 reformulations you supply through
+    hybrid retrieval, fuses all result lists with RRF at chunk granularity,
+    reranks each hit against every query (best score wins), and returns
+    confidence-gated results. One call = one retrieval round; the budget
+    is enforced in code (extra variants are dropped and reported), so
+    never loop this tool.
+
+    WHEN to use (and only then):
+    - A hivemind_query_memory call returned retrieval_quality 'low' →
+      vocabulary mismatch. Supply a HyDE-style variant: write 1-2 short
+      sentences of hypothetical infra-doc text that WOULD answer the
+      question (e.g. for "how many copies of the service run" write
+      "helm values replicaCount kubernetes deployment replicas").
+    - The question is genuinely multi-hop/compound → split it into
+      sub-questions and pass them as variants.
+    For single-hop questions with good vocabulary overlap, plain
+    hivemind_query_memory is cheaper and just as accurate.
+
+    Response fields:
+    - retrieval_quality: best label across results — if still 'low',
+      the KB lacks this content; do NOT answer from the results.
+    - results[].matched_query: which variant scored the hit highest —
+      tells you which interpretation the KB actually matched.
+    - variants_dropped_over_budget: reformulations ignored (max 4).
+
+    Args:
+        client: Client name (e.g. "dfin").
+        query: The original user question.
+        variants: Up to 4 reformulations (sub-questions or HyDE passage).
+        branch: Optional branch filter.
+        filter_type: Optional file type filter.
+        top_k: Number of results to return (default 5).
+    """
+    try:
+        result = await _run_with_timeout(
+            query_expand,
+            client=client,
+            query=query,
+            variants=variants,
+            branch=branch,
+            filter_type=filter_type,
+            top_k=top_k,
+        )
+        return _format_result(result)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+
+@mcp_server.tool()
+async def hivemind_dependency_query(
+    client: str,
+    entity: str,
+    direction: str = "both",
+    depth: int = 2,
+    branch: str = None,
+    top_k_chunks: int = 5,
+) -> str:
+    """Graph-first dependency lookup — PRIMARY tool for DEPENDENCY intent.
+
+    For "what depends on X", "what breaks if I change X", "blast radius"
+    questions, use THIS tool first, not hivemind_query_memory: dependency
+    edges live in the relationship graph, and vector search only finds
+    textually similar chunks. This tool runs graph traversal as the
+    primary lane and attaches one budgeted vector lookup for citations.
+
+    Response fields:
+    - primary_source: 'graph' (edges are authoritative — answer from
+      them) or 'vector_fallback' (entity not in graph — chunks show
+      mentions only, NOT confirmed dependencies; verify before claiming).
+    - graph: matched_ids, nodes, edges from BFS traversal.
+    - supporting_chunks: query_memory results with retrieval_quality
+      labels, for source citations.
+    - guidance: what to do with (or after) this result.
+
+    Follow up with hivemind_impact_analysis for risk classification of
+    the blast radius, and hivemind_get_entity for one entity's details.
+
+    Args:
+        client: Client name (e.g. "dfin").
+        entity: Entity name or ID (service, secret, module, resource).
+        direction: "out" (dependencies), "in" (dependents), "both".
+        depth: Graph traversal depth (default 2 = direct + transitive).
+        branch: Optional branch filter.
+        top_k_chunks: Supporting chunks to attach (default 5).
+    """
+    try:
+        result = await _run_with_timeout(
+            dependency_query,
+            client=client,
+            entity=entity,
+            direction=direction,
+            depth=depth,
+            branch=branch,
+            top_k_chunks=top_k_chunks,
         )
         return _format_result(result)
     except Exception as e:
@@ -1875,7 +1998,9 @@ async def hivemind_sherlock_resolve_account(
 # ---------------------------------------------------------------------------
 TOOL_REGISTRY = {
     "hivemind_query_memory": hivemind_query_memory,
+    "hivemind_query_expand": hivemind_query_expand,
     "hivemind_query_graph": hivemind_query_graph,
+    "hivemind_dependency_query": hivemind_dependency_query,
     "hivemind_get_entity": hivemind_get_entity,
     "hivemind_search_files": hivemind_search_files,
     "hivemind_get_pipeline": hivemind_get_pipeline,
@@ -1950,7 +2075,7 @@ TOOL_REGISTRY = {
 
 
 # Expected tool counts
-_HIVEMIND_TOOL_COUNT = 21
+_HIVEMIND_TOOL_COUNT = 23
 _HAWKEYE_TOOL_COUNT = 25
 _SHERLOCK_TOOL_COUNT = 24
 _TOTAL_TOOL_COUNT = _HIVEMIND_TOOL_COUNT + _HAWKEYE_TOOL_COUNT + _SHERLOCK_TOOL_COUNT

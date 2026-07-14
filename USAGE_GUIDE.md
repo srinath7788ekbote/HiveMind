@@ -2,7 +2,7 @@
 
 ## Overview
 
-HiveMind is a local-first SRE knowledge assistant that indexes your infrastructure repos (Terraform, Harness pipelines, Helm charts, Kubernetes secrets) into a searchable knowledge base and exposes them through 21 MCP tools, 7 specialist AI agents, and 17 skills — all inside VS Code. You ask questions in natural language, and HiveMind answers using your actual infrastructure data with file-path citations.
+HiveMind is a local-first SRE knowledge assistant that indexes your infrastructure repos (Terraform, Harness pipelines, Helm charts, Kubernetes secrets) into a searchable knowledge base and exposes them through 23 MCP tools, 7 specialist AI agents, and 17 skills — all inside VS Code. You ask questions in natural language, and HiveMind answers using your actual infrastructure data with file-path citations.
 
 HiveMind uses a triple retrieval system: a 3-stage hybrid pipeline (ChromaDB vectors + BM25 keyword search, merged via Reciprocal Rank Fusion, then reranked by FlashRank cross-encoder) for maximum accuracy, and HTI (HiveMind Tree Intelligence) for precise structural navigation of YAML/HCL files. YAML and HCL files are chunked by structural boundaries (pipeline stages, Terraform resource blocks, Helm service sections), so retrieval returns complete coherent units.
 
@@ -398,7 +398,7 @@ Same `@` syntax works:
 
 ***
 
-## All 21 MCP Tools Reference
+## All 23 MCP Tools Reference
 
 All tools are exposed via the HiveMind MCP server and callable from both Copilot Chat and Claude Agent.
 
@@ -406,8 +406,10 @@ All tools are exposed via the HiveMind MCP server and callable from both Copilot
 | ------------------------------- | ------------------------------------------------------------ | ----------------------------------------------- |
 | `hivemind_get_active_client`    | Get the currently active client name                         | "Which client am I working with?"               |
 | `hivemind_get_active_branch`    | Get the currently active branch                              | "Which branch am I on?"                         |
-| `hivemind_query_memory`         | 3-stage hybrid search (BM25+ChromaDB → RRF → FlashRank)  | "Resource limits for tagging-service"           |
+| `hivemind_query_memory`         | 3-stage hybrid search (BM25+ChromaDB → RRF → FlashRank), confidence-gated via `retrieval_quality` | "Resource limits for tagging-service"           |
+| `hivemind_query_expand`         | Budgeted multi-query retrieval (≤4 variants, HyDE/decomposition) when query_memory quality is low | "How does the app get its DB password?" (after a low-quality hit) |
 | `hivemind_query_graph`          | Traverse entity relationship graph (BFS)                     | "What depends on auth-service?"                 |
+| `hivemind_dependency_query`     | Graph-first dependency lane (+1 budgeted vector lookup for citations) | "What breaks if auth-service changes?"          |
 | `hivemind_get_entity`           | Look up a specific entity by name                            | "Get full details of tagging-service"           |
 | `hivemind_search_files`         | Search indexed files by name, type, or repo                  | "Find all values.yaml files"                    |
 | `hivemind_get_pipeline`         | Deep-parse a Harness pipeline YAML                           | "Deployment pipeline for newAd"                 |
@@ -766,13 +768,15 @@ Use Python 3.12 or 3.13 — ChromaDB does not support Python 3.14+.
 /get-entity <entity-name>     Full entity profile lookup
 ```
 
-### All 21 MCP Tools
+### All 23 MCP Tools
 
 ```
 hivemind_get_active_client     Get current client context
 hivemind_get_active_branch     Get current branch context
 hivemind_query_memory          3-stage hybrid search (BM25/ChromaDB → RRF → FlashRank)
+hivemind_query_expand          Budgeted multi-query retrieval (HyDE/decomposition, ≤4 variants)
 hivemind_query_graph           Entity relationship graph traversal
+hivemind_dependency_query      Graph-first dependency lane (vector enrichment attached)
 hivemind_get_entity            Entity lookup by name
 hivemind_search_files          File search by name/type/repo
 hivemind_get_pipeline          Harness pipeline deep parse
@@ -832,7 +836,7 @@ make hti-migrate CLIENT=x Run HTI schema migration
 | Feature                               | Copilot Chat | Claude Agent |
 | ------------------------------------- | ------------ | ------------ |
 | HiveMind KB access                    | Yes          | Yes          |
-| All 21 MCP tools                      | Yes          | Yes          |
+| All 23 MCP tools                      | Yes          | Yes          |
 | Slash commands (/triage, /k8s, etc.)  | Yes          | Yes          |
 | Sequential agent handoffs             | Yes          | Yes          |
 | Parallel subagent investigation       | No           | Yes          |

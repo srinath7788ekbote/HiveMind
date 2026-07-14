@@ -324,6 +324,16 @@ and `flashrank_score` (cross-encoder relevance — most important). Higher
 `flashrank_score` = more relevant to the specific query. The top-20 RRF candidates
 are reranked down to top-5 (default) results.
 
+Every result also carries `retrieval_quality` (high/medium/low/unscored):
+- `high` → trust and cite; `medium` → verify against the file first
+- `low` → vocabulary mismatch: do NOT answer from the hit. Escalate ONCE to
+  `hivemind_query_expand` with up to 4 reformulations (HyDE-style hypothetical
+  infra-doc text, or decomposed sub-questions). The budget is enforced in the
+  tool — never loop it. If still low, use `hivemind_search_files`.
+
+For DEPENDENCY intent, fire `hivemind_dependency_query` FIRST (graph-first,
+vector-second) instead of query_memory — see the intent routing above.
+
 All tools are available as MCP tools — call them directly by name (e.g.
 `hivemind_query_memory(client="dfin", query="...")`).
 Do NOT use slash commands or the VS Code extension participant.
@@ -513,8 +523,15 @@ Users are SREs who type informally: "yo presentation is broken again",
 **DEPENDENCY** (what affects what, cross-repo relationships)
 - Signals: "if I change", "blast radius", "depends on", "what breaks",
   "impact", "affected by", "consumers of", "downstream"
+- Data lane: GRAPH-FIRST — fire hivemind_dependency_query for the
+  entity BEFORE any vector search. Its `primary_source` field tells
+  you whether the edges are authoritative (`graph`) or the entity was
+  not in the graph (`vector_fallback` — mentions only, not confirmed
+  dependencies). Vector search is enrichment, never the primary
+  source for dependency claims.
 - Routing:
-  - Phase 1 (parallel): investigator + analyst
+  - Phase 1 (parallel): investigator + analyst (seeded with the
+    dependency_query output)
   - Phase 2 (parallel): architect (if infra) + security (if secrets)
   - Phase 3: team-lead synthesizes
 

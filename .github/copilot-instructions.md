@@ -398,8 +398,10 @@ Copilot can call these tools directly — no extension, slash commands, or parti
 |----------|---------|
 | `hivemind_get_active_client` | Get the current client name — **call this FIRST** |
 | `hivemind_get_active_branch` | Get the current active branch |
-| `hivemind_query_memory` | 3-stage hybrid search: ChromaDB top-20 + BM25 top-20 → RRF k=60 → FlashRank rerank. Result fields: `rrf_score`, `flashrank_score`, `retrieval_method` |
+| `hivemind_query_memory` | 3-stage hybrid search: ChromaDB top-20 + BM25 top-20 → RRF k=60 → FlashRank rerank. Result fields: `rrf_score`, `flashrank_score`, `retrieval_method`, `retrieval_quality` (high/medium/low/unscored confidence gate) |
+| `hivemind_query_expand` | Budgeted multi-query retrieval (decomposition + HyDE). Use ONLY after query_memory returns `retrieval_quality: low` or for genuinely multi-hop questions. Max 4 variants, enforced in code — never loop it |
 | `hivemind_query_graph` | Traverse entity relationship graph |
+| `hivemind_dependency_query` | **PRIMARY for DEPENDENCY intent** — graph-first traversal + one budgeted vector lookup for citations. `primary_source` tells you whether edges are authoritative (`graph`) or unconfirmed (`vector_fallback`) |
 | `hivemind_get_entity` | Look up a specific entity by name |
 | `hivemind_search_files` | Search for indexed files by name, type, or repo |
 | `hivemind_get_pipeline` | Deep-parse a Harness pipeline YAML |
@@ -724,7 +726,7 @@ categories, each with specific routing and data lane activation:
 | **SERVICE_DOWN** | "502", "not responding", "timeout" | investigator | **Sherlock + KB** |
 | **POD_CRASH** | "CrashLoopBackOff", "OOMKilled", kubectl output | investigator | **Sherlock + KB** |
 | **STRUCTURAL** | "show me", "what are", "list", "what config" | HTI tools directly (no subagents) | **KB only** |
-| **DEPENDENCY** | "blast radius", "if I change", "what breaks" | analyst → architect + security | **KB + Sherlock** |
+| **DEPENDENCY** | "blast radius", "if I change", "what breaks" | analyst → architect + security | **Graph-first (`dependency_query`) + KB + Sherlock** |
 | **DIFF** | "what changed", "compare", "between" | devops only | **KB only** |
 | **SECRET_FLOW** | "secret", "credential", "KeyVault" | investigator → security | **KB + Sherlock** |
 | **PLANNING** | "how should I", "steps to", "plan for" | planner → specialist | **KB only** |
@@ -1185,6 +1187,8 @@ Instead of slash commands, call the MCP tools directly:
 | Diff two branches | `hivemind_diff_branches(client="dfin", repo="Eastwood-terraform", base="main", compare="release_26_3")` |
 | Trace a secret | `hivemind_get_secret_flow(client="dfin", secret="automation-dev-dbauditservice")` |
 | Check impact | `hivemind_impact_analysis(client="dfin", entity="audit-service")` |
+| Dependency lookup (graph-first) | `hivemind_dependency_query(client="dfin", entity="audit-service", direction="in", depth=2)` |
+| Widen weak retrieval | `hivemind_query_expand(client="dfin", query="how does the app get its db password", variants=["key vault secret database connection string", "spring datasource credentials"])` |
 | Parse a pipeline | `hivemind_get_pipeline(client="dfin", name="deploy_audit")` |
 | Save investigation | `hivemind_save_investigation(client="dfin", service_name="audit-service", incident_type="CrashLoopBackOff", root_cause_summary="...", resolution="...", files_cited="[]", tags="spring-boot,aks")` |
 | Recall past incidents | `hivemind_recall_investigation(client="dfin", query="OOMKilled spring-boot")` |
@@ -1206,7 +1210,28 @@ Instead of slash commands, call the MCP tools directly:
 Result fields:
 - `rrf_score`: fusion confidence (high when both BM25 and ChromaDB rank the chunk highly)
 - `flashrank_score`: cross-encoder relevance (most important — true query-document relevance)
+- `retrieval_quality`: confidence gate derived from `flashrank_score`
 - `retrieval_method`: `hybrid_rrf_reranked` (normal) or `hybrid_rrf_no_rerank` (FlashRank unavailable)
+
+**Confidence gates (`retrieval_quality`)** — calibrated on the default
+reranker's sigmoid scores; thresholds env-tunable via
+`HIVEMIND_RERANK_HIGH_THRESHOLD` (default 0.50) and
+`HIVEMIND_RERANK_LOW_THRESHOLD` (default 0.05) when swapping rerank models:
+- `high` (score ≥ 0.50): trust the hit, cite it directly
+- `medium` (0.05–0.50): usable, but verify against the file before strong claims
+- `low` (< 0.05): vocabulary mismatch or KB gap — do NOT answer from this hit;
+  escalate once to `hivemind_query_expand` with up to 4 reformulations
+  (HyDE-style hypothetical doc text and/or decomposed sub-questions)
+- `unscored`: reranker unavailable — treat as medium at best
+
+**Escalation ladder (enforced in code, not prose)**: `query_memory` →
+(if best hit is `low`) `query_expand` once → (if still `low`)
+`search_files` / different client-branch. `query_expand` executes at most
+5 retrieval rounds per call (original + 4 variants), reranks every
+candidate against every query (best score wins, reported as
+`matched_query`), and never recurses. For dependency questions skip
+vector-first entirely: `dependency_query` runs the graph as the primary
+lane and attaches one budgeted vector lookup for citations.
 
 Dependency: `flashrank>=0.2.9` (lazy-loaded singleton, ~50MB model downloaded on first use).
 
@@ -1251,7 +1276,8 @@ YAML and HCL files are chunked by structural boundaries via `ingest/chunkers/str
 | Question Type | First Tool | Then |
 |---------------|-----------|------|
 | "What does X do?" | `hivemind_query_memory` | `hivemind_get_entity` or `hivemind_get_pipeline` |
-| "What depends on X?" | `hivemind_query_graph` | `hivemind_impact_analysis` |
+| "What depends on X?" / "blast radius" / "what breaks" | `hivemind_dependency_query` (graph-first) | `hivemind_impact_analysis` |
+| query_memory came back `retrieval_quality: low` | `hivemind_query_expand` (once, ≤4 variants) | `hivemind_search_files` if still low |
 | "Where is secret X used?" | `hivemind_get_secret_flow` | `hivemind_query_memory` |
 | "What changed between branches?" | `hivemind_check_branch` | `hivemind_diff_branches` then `hivemind_query_memory` |
 | "Find all X files" | `hivemind_search_files` | `hivemind_query_memory` |

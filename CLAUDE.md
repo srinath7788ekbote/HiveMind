@@ -1,6 +1,6 @@
 # CLAUDE.md — Claude Agent Configuration for HiveMind
 
-HiveMind is a local-first SRE knowledge assistant that indexes infrastructure repos (Terraform, Harness pipelines, Helm charts, Kubernetes secrets, Spring Cloud Config settings) into a ChromaDB-backed knowledge base, then exposes 21 MCP tools + 25 Hawkeye pipeline observability tools + 24 Sherlock observability tools (70 total) for semantic search, dependency graph traversal, impact analysis, secret lifecycle tracing, config lineage tracking, live pipeline diagnosis, live observability investigation, and incident investigation across multi-repo, multi-branch client environments.
+HiveMind is a local-first SRE knowledge assistant that indexes infrastructure repos (Terraform, Harness pipelines, Helm charts, Kubernetes secrets, Spring Cloud Config settings) into a ChromaDB-backed knowledge base, then exposes 23 MCP tools + 25 Hawkeye pipeline observability tools + 24 Sherlock observability tools (72 total) for semantic search, dependency graph traversal, impact analysis, secret lifecycle tracing, config lineage tracking, live pipeline diagnosis, live observability investigation, and incident investigation across multi-repo, multi-branch client environments.
 
 ### Retrieval Pipeline
 
@@ -9,7 +9,9 @@ HiveMind is a local-first SRE knowledge assistant that indexes infrastructure re
 2. **Reciprocal Rank Fusion** (RRF, k=60) merges both result sets
 3. **FlashRank** cross-encoder (ms-marco-MiniLM-L-12-v2, ONNX, CPU-only) reranks fused results to return top-N
 
-Result fields: `rrf_score` (fusion confidence), `flashrank_score` (cross-encoder relevance — most important), `retrieval_method` (`hybrid_rrf_reranked` or `hybrid_rrf_no_rerank`).
+Result fields: `rrf_score` (fusion confidence), `flashrank_score` (cross-encoder relevance — most important), `retrieval_quality` (confidence gate: `high` ≥ 0.50 → trust and cite; `medium` 0.05–0.50 → verify against the file first; `low` < 0.05 → vocabulary mismatch, do NOT answer from the hit; `unscored` → reranker unavailable; thresholds env-tunable via `HIVEMIND_RERANK_HIGH_THRESHOLD`/`HIVEMIND_RERANK_LOW_THRESHOLD` when swapping rerank models), `retrieval_method` (`hybrid_rrf_reranked` or `hybrid_rrf_no_rerank`).
+
+**Escalation ladder (budgets enforced in code, not prose):** if the best `query_memory` hit is `low`, call `hivemind_query_expand` ONCE with up to 4 reformulations (HyDE-style hypothetical infra-doc text for vocabulary mismatch, or decomposed sub-questions for multi-hop questions). It fans all queries over hybrid retrieval, RRF-fuses at chunk granularity, reranks every candidate against every query (best score wins → `matched_query`), and confidence-gates the output; extra variants are dropped and reported, and the tool never recurses. If quality is still `low`, fall back to `search_files` — do not loop expansions. For DEPENDENCY-intent questions ("what depends on X", "blast radius", "what breaks"), skip vector-first entirely: `hivemind_dependency_query` runs graph traversal as the primary lane (`primary_source: graph` = edges are authoritative) with one budgeted vector lookup attached for citations, and reports `primary_source: vector_fallback` when the entity is not in the graph (mentions only — not confirmed dependencies).
 
 BM25 is served from a persisted SQLite FTS5 index (`memory/<client>/vectors/bm25_fts.sqlite3`, module `ingest/bm25_fts.py`) — zero resident RAM, ~100ms searches, refreshed incrementally at the end of every populate run and lazily at query time when a JSON chunk file changes (`python scripts/build_bm25_fts.py` warms it manually). The legacy in-RAM rank_bm25 path remains only as a fallback for Pythons without FTS5. Query embeddings are LRU-cached per query text (`ingest/fast_embed.py:embed_query`). Both models are config-swappable via env vars with defaults unchanged: `HIVEMIND_EMBED_MODEL` (any local sentence-transformers model; changes the embedding-model stamp → full re-embed on next populate) and `HIVEMIND_RERANK_MODEL` (any FlashRank model).
 
@@ -167,11 +169,11 @@ Agents now use **phased parallel execution** with a **shared investigation regis
 
 ***
 
-## MCP Tools (70 tools: 21 HiveMind + 25 Hawkeye + 24 Sherlock)
+## MCP Tools (72 tools: 23 HiveMind + 25 Hawkeye + 24 Sherlock)
 
-All 70 tools are available via `.vscode/mcp.json`. The tools are shared between Copilot Chat and Claude Agent — no separate configuration needed. See `hivemind_mcp/hivemind_server.py` for tool definitions.
+All 72 tools are available via `.vscode/mcp.json`. The tools are shared between Copilot Chat and Claude Agent — no separate configuration needed. See `hivemind_mcp/hivemind_server.py` for tool definitions.
 
-**HiveMind core tools (21):** `hivemind_get_active_client`, `hivemind_query_memory`, `hivemind_query_graph`, `hivemind_get_entity`, `hivemind_search_files`, `hivemind_get_pipeline`, `hivemind_get_secret_flow`, `hivemind_impact_analysis`, `hivemind_diff_branches`, `hivemind_list_branches`, `hivemind_set_client`, `hivemind_write_file`, `hivemind_read_file`, `hivemind_propose_edit`, `hivemind_check_branch`, `hivemind_ensure_fresh`, `hivemind_get_active_branch`, `hivemind_save_investigation`, `hivemind_recall_investigation`, `hivemind_hti_get_skeleton`, `hivemind_hti_fetch_nodes`.
+**HiveMind core tools (23):** `hivemind_get_active_client`, `hivemind_query_memory`, `hivemind_query_expand`, `hivemind_query_graph`, `hivemind_dependency_query`, `hivemind_get_entity`, `hivemind_search_files`, `hivemind_get_pipeline`, `hivemind_get_secret_flow`, `hivemind_impact_analysis`, `hivemind_diff_branches`, `hivemind_list_branches`, `hivemind_set_client`, `hivemind_write_file`, `hivemind_read_file`, `hivemind_propose_edit`, `hivemind_check_branch`, `hivemind_ensure_fresh`, `hivemind_get_active_branch`, `hivemind_save_investigation`, `hivemind_recall_investigation`, `hivemind_hti_get_skeleton`, `hivemind_hti_fetch_nodes`.
 
 **Hawkeye pipeline observability tools (25):** `hivemind_hawkeye_diagnose`, `hivemind_hawkeye_investigate_failure`, `hivemind_hawkeye_get_execution`, `hivemind_hawkeye_get_stage_detail`, `hivemind_hawkeye_get_step_logs`, `hivemind_hawkeye_get_execution_inputs`, `hivemind_hawkeye_list_recent_executions`, `hivemind_hawkeye_get_all_stages`, `hivemind_hawkeye_get_child_execution`, `hivemind_hawkeye_check_approvals`, `hivemind_hawkeye_compare_executions`, `hivemind_hawkeye_get_failure_pattern`, `hivemind_hawkeye_get_pipeline_definition`, `hivemind_hawkeye_list_pipelines`, `hivemind_hawkeye_get_input_sets`, `hivemind_hawkeye_connect_account`, `hivemind_hawkeye_list_profiles`, `hivemind_hawkeye_list_delegates`, `hivemind_hawkeye_check_delegate`, `hivemind_hawkeye_list_connectors`, `hivemind_hawkeye_check_connector`, `hivemind_hawkeye_build_link`, `hivemind_hawkeye_parse_terraform_plan`, `hivemind_hawkeye_release_precheck_report`, `hivemind_hawkeye_ping`.
 
@@ -180,7 +182,7 @@ All 70 tools are available via `.vscode/mcp.json`. The tools are shared between 
 ### Tool Tiers (Quick Reference)
 
 * **Tier 1** (parallel-safe, read-only): query\_memory, query\_graph, get\_entity, search\_files, hti\_\*, check\_branch, list\_branches, read\_file, recall\_investigation, ensure\_fresh, get\_active\_\*, all hawkeye\_\* tools, all sherlock\_\* tools
-* **Tier 2** (serial, analysis): impact\_analysis, diff\_branches, get\_pipeline, get\_secret\_flow, save\_investigation, set\_client
+* **Tier 2** (serial, analysis): impact\_analysis, dependency\_query, query\_expand, diff\_branches, get\_pipeline, get\_secret\_flow, save\_investigation, set\_client
 * **Tier 3** (user approval): write\_file, propose\_edit
 
 ***
