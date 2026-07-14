@@ -27,6 +27,18 @@ default-branch collection.  A sidecar manifest
 query_memory.py transparently merges overlay + base at read time.
 JSON chunk files and BM25 are unaffected (they stay full per branch).
 
+Contextual embedding prefixes (opt-in via `contextual_embeddings: true`
+in repos.yaml, or --contextual / --no-contextual): each chunk is embedded
+as "<templated situating context>\n\n<chunk text>" (Anthropic Contextual
+Retrieval, LLM-free -- context comes from structural chunk metadata).
+Stored documents stay the plain chunk text.  The model stamp gains a
++ctx1 suffix, so enabling the flag triggers a one-time full re-embed and
+delta/overlay never mix contextual with plain embeddings.
+
+After each populate the persisted BM25 FTS index (bm25_fts.sqlite3) is
+refreshed incrementally so query-time keyword search never loads the
+JSON files into RAM.
+
 Usage:
     python scripts/populate_chromadb.py                     # all clients
     python scripts/populate_chromadb.py --client dfin        # one client
@@ -266,11 +278,38 @@ def _chunk_content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _stamped_metadata(chunk: dict, content_hash: str | None = None) -> dict:
+def _effective_model_name(contextual: bool) -> str:
+    """Model stamp for this run.  Contextual mode gets its own suffix so
+    delta/overlay never copy embeddings between contextual and plain
+    collections -- enabling the flag forces a clean re-embed instead of
+    silently mixing embedding spaces."""
+    return EMBEDDING_MODEL_NAME + ("+ctx1" if contextual else "")
+
+
+def _embed_text_for_chunk(chunk: dict, contextual: bool) -> str:
+    """Text that actually goes through the embedding model.
+
+    Plain mode: the chunk text as stored.  Contextual mode: a templated
+    situating prefix (from structural metadata, no LLM) + chunk text.
+    The stored document is ALWAYS the plain chunk text either way.
+    """
+    if not contextual:
+        return chunk["text"]
+    from ingest.context_prefix import build_embed_text
+    return build_embed_text(chunk)
+
+
+def _chunk_match_hash(chunk: dict, contextual: bool) -> str:
+    """Delta/overlay match key: hash of what the model embedded."""
+    return _chunk_content_hash(_embed_text_for_chunk(chunk, contextual))
+
+
+def _stamped_metadata(chunk: dict, content_hash: str | None = None,
+                      contextual: bool = False) -> dict:
     """Return chunk metadata with content_hash and embedding_model stamps added."""
     meta = dict(chunk.get("metadata") or {})
-    meta["content_hash"] = content_hash or _chunk_content_hash(chunk["text"])
-    meta["embedding_model"] = EMBEDDING_MODEL_NAME
+    meta["content_hash"] = content_hash or _chunk_match_hash(chunk, contextual)
+    meta["embedding_model"] = _effective_model_name(contextual)
     return meta
 
 
@@ -365,6 +404,7 @@ def _copy_embeddings(
     hits: list[tuple[dict, str, str]],
     batch_size: int,
     max_mem_pct: float,
+    contextual: bool = False,
 ) -> tuple[int, list[dict]]:
     """Copy embeddings from source to target for hit chunks, batched.
 
@@ -422,7 +462,7 @@ def _copy_embeddings(
                 continue
             ids.append(chunk["id"])
             documents.append(chunk["text"])
-            metadatas.append(_stamped_metadata(chunk, content_hash))
+            metadatas.append(_stamped_metadata(chunk, content_hash, contextual))
             embeddings.append(emb)
 
         if ids:
@@ -446,8 +486,14 @@ def _embed_chunk_batches(
     batch_size: int,
     sleep_secs: int,
     max_mem_pct: float,
+    contextual: bool = False,
 ) -> tuple[int, list[float]]:
     """Embed chunks through ChromaDB's embedding function, batched + rate limited.
+
+    In contextual mode the embedding input is prefix+text (computed
+    explicitly via embed_texts) while the stored document stays the plain
+    chunk text -- queries then match against context-enriched vectors but
+    agents still receive the verbatim chunk.
 
     Returns (embedded_count, per_batch_elapsed_times).
     """
@@ -469,12 +515,24 @@ def _embed_chunk_batches(
 
         batch_start = time.time()
 
-        # Let ChromaDB embed via the ONNX function (same as query time)
-        collection.upsert(
-            ids=[c["id"] for c in batch],
-            documents=[c["text"] for c in batch],
-            metadatas=[_stamped_metadata(c) for c in batch],
-        )
+        if contextual:
+            from ingest.fast_embed import embed_texts
+            embeddings = embed_texts(
+                [_embed_text_for_chunk(c, True) for c in batch]
+            )
+            collection.upsert(
+                ids=[c["id"] for c in batch],
+                documents=[c["text"] for c in batch],
+                metadatas=[_stamped_metadata(c, contextual=True) for c in batch],
+                embeddings=embeddings,
+            )
+        else:
+            # Let ChromaDB embed via the ONNX function (same as query time)
+            collection.upsert(
+                ids=[c["id"] for c in batch],
+                documents=[c["text"] for c in batch],
+                metadatas=[_stamped_metadata(c) for c in batch],
+            )
 
         batch_elapsed = time.time() - batch_start
         batch_times.append(batch_elapsed)
@@ -498,6 +556,7 @@ def _populate_collection_delta(
     batch_size: int,
     sleep_secs: int,
     max_mem_pct: float,
+    contextual: bool = False,
 ) -> dict | None:
     """Populate a non-default branch collection by copying embeddings from source.
 
@@ -516,9 +575,10 @@ def _populate_collection_delta(
         return None
 
     stamp = _get_collection_model_stamp(source)
-    if stamp != EMBEDDING_MODEL_NAME:
+    model_name = _effective_model_name(contextual)
+    if stamp != model_name:
         print(f"    WARNING: embedding model stamp mismatch on '{source_name}' "
-              f"(source={stamp!r}, current={EMBEDDING_MODEL_NAME!r}) "
+              f"(source={stamp!r}, current={model_name!r}) "
               f"-- falling back to full embedding")
         return None
 
@@ -531,7 +591,7 @@ def _populate_collection_delta(
     misses: list[dict] = []
     already_present = 0
     for chunk in chunks:
-        content_hash = _chunk_content_hash(chunk["text"])
+        content_hash = _chunk_match_hash(chunk, contextual)
         source_id = hash_map.get(content_hash)
         if source_id == chunk["id"]:
             # Same id + same content already in this collection (self-delta /
@@ -546,11 +606,13 @@ def _populate_collection_delta(
     print(f"    Delta vs '{source_name}': {already_present:,} already present, "
           f"{len(hits):,} hash hits, {len(misses):,} misses to embed")
 
-    copied, leftover = _copy_embeddings(source, collection, hits, batch_size, max_mem_pct)
+    copied, leftover = _copy_embeddings(
+        source, collection, hits, batch_size, max_mem_pct, contextual,
+    )
     misses.extend(leftover)
 
     embedded, batch_times = _embed_chunk_batches(
-        collection, misses, batch_size, sleep_secs, max_mem_pct,
+        collection, misses, batch_size, sleep_secs, max_mem_pct, contextual,
     )
 
     return {
@@ -573,6 +635,21 @@ def _client_dedup_branches(client: str, project_root: Path | None = None) -> boo
     try:
         from sync.config_loader import load_client_config
         return bool(load_client_config(client, root).get("dedup_branches", False))
+    except Exception:
+        return False
+
+
+def _client_contextual(client: str, project_root: Path | None = None) -> bool:
+    """Read the per-client contextual_embeddings opt-in from repos.yaml (default OFF).
+
+    Enabling it changes the embedding-model stamp (+ctx1), so the next
+    populate run fully re-embeds every collection of that client -- plan
+    for an overnight run before flipping the flag.
+    """
+    root = project_root or PROJECT_ROOT
+    try:
+        from sync.config_loader import load_client_config
+        return bool(load_client_config(client, root).get("contextual_embeddings", False))
     except Exception:
         return False
 
@@ -619,6 +696,7 @@ def _stream_base_for_overlay(
 def _classify_overlay_membership(
     chunks: list[dict],
     base_file_hashes: dict[str, list[str]],
+    contextual: bool = False,
 ) -> tuple[list[dict], list[str], int]:
     """Apply the file-level overlay rule to the branch's chunks.
 
@@ -637,7 +715,7 @@ def _classify_overlay_membership(
     shadowed_files: list[str] = []
     shared_files = 0
     for fp, file_chunks in branch_files.items():
-        branch_hashes = sorted(_chunk_content_hash(c["text"]) for c in file_chunks)
+        branch_hashes = sorted(_chunk_match_hash(c, contextual) for c in file_chunks)
         base_hashes = base_file_hashes.get(fp)
         if base_hashes is not None and sorted(base_hashes) == branch_hashes:
             shared_files += 1
@@ -710,6 +788,7 @@ def _populate_collection_overlay(
     batch_size: int,
     sleep_secs: int,
     max_mem_pct: float,
+    contextual: bool = False,
 ) -> dict | None:
     """Build a non-default collection as an overlay of its base collection.
 
@@ -733,9 +812,10 @@ def _populate_collection_overlay(
               f"falling back to full collection")
         return None
     stamp = _get_collection_model_stamp(base)
-    if stamp != EMBEDDING_MODEL_NAME:
+    model_name = _effective_model_name(contextual)
+    if stamp != model_name:
         print(f"    WARNING: embedding model stamp mismatch on '{base_name}' "
-              f"(base={stamp!r}, current={EMBEDDING_MODEL_NAME!r}) "
+              f"(base={stamp!r}, current={model_name!r}) "
               f"-- falling back to full collection")
         return None
 
@@ -748,7 +828,7 @@ def _populate_collection_overlay(
         return None
 
     overlay_chunks, shadowed_files, shared_files = _classify_overlay_membership(
-        chunks, base_file_hashes,
+        chunks, base_file_hashes, contextual,
     )
 
     old_col = None
@@ -764,7 +844,7 @@ def _populate_collection_overlay(
     if (
         manifest is not None
         and manifest.get("base_fingerprint") == fingerprint
-        and manifest.get("embedding_model") == EMBEDDING_MODEL_NAME
+        and manifest.get("embedding_model") == model_name
         and set(manifest.get("shadowed_files") or []) == set(shadowed_files)
         and (manifest.get("stats") or {}).get("overlay_chunks") == len(overlay_chunks)
         and old_count == len(overlay_chunks)
@@ -794,7 +874,7 @@ def _populate_collection_overlay(
     hits: list[tuple[dict, str, str]] = []
     misses: list[dict] = []
     for chunk in overlay_chunks:
-        content_hash = _chunk_content_hash(chunk["text"])
+        content_hash = _chunk_match_hash(chunk, contextual)
         source_id = hash_map.get(content_hash)
         if source_id:
             hits.append((chunk, content_hash, source_id))
@@ -806,11 +886,11 @@ def _populate_collection_overlay(
     # chunks unchanged since the last build don't need re-embedding.
     old_hits: list[tuple[dict, str, str]] = []
     if misses and old_col is not None and old_count > 0 \
-            and _get_collection_model_stamp(old_col) == EMBEDDING_MODEL_NAME:
+            and _get_collection_model_stamp(old_col) == model_name:
         old_map = _build_hash_id_map(old_col)
         still_missing = []
         for chunk in misses:
-            content_hash = _chunk_content_hash(chunk["text"])
+            content_hash = _chunk_match_hash(chunk, contextual)
             source_id = old_map.get(content_hash)
             if source_id:
                 old_hits.append((chunk, content_hash, source_id))
@@ -819,11 +899,13 @@ def _populate_collection_overlay(
         misses = still_missing
         del old_map
 
-    copied, leftover = _copy_embeddings(base, staging, hits, batch_size, max_mem_pct)
+    copied, leftover = _copy_embeddings(
+        base, staging, hits, batch_size, max_mem_pct, contextual,
+    )
     misses.extend(leftover)
     if old_hits and not _shutdown_requested:
         copied_old, leftover_old = _copy_embeddings(
-            old_col, staging, old_hits, batch_size, max_mem_pct,
+            old_col, staging, old_hits, batch_size, max_mem_pct, contextual,
         )
         copied += copied_old
         misses.extend(leftover_old)
@@ -831,7 +913,7 @@ def _populate_collection_overlay(
         misses.extend(chunk for chunk, _, _ in old_hits)
 
     embedded, batch_times = _embed_chunk_batches(
-        staging, misses, batch_size, sleep_secs, max_mem_pct,
+        staging, misses, batch_size, sleep_secs, max_mem_pct, contextual,
     )
 
     if _shutdown_requested and staging.count() < len(overlay_chunks):
@@ -864,7 +946,7 @@ def _populate_collection_overlay(
 
     write_manifest(vectors_dir, col_name, build_manifest(
         base_collection=base_name,
-        embedding_model=EMBEDDING_MODEL_NAME,
+        embedding_model=model_name,
         base_fingerprint=fingerprint,
         shadowed_files=shadowed_files,
         overlay_chunks=len(overlay_chunks),
@@ -1110,6 +1192,7 @@ def populate(
     dedup_branches: bool | None = None,
     collections: list[str] | None = None,
     project_root: Path | None = None,
+    contextual: bool | None = None,
 ) -> dict:
     """Load JSON vector files into ChromaDB with rate limiting. Returns summary dict.
 
@@ -1118,6 +1201,10 @@ def populate(
     collections: when given, only these '{repo}_{branch}' collections are
     processed (the rest are left untouched) -- used by sync to embed just the
     newly-added branches without re-checking every existing collection.
+    contextual: True/False forces contextual embedding prefixes on/off (CLI
+    override); None reads the per-client `contextual_embeddings` flag from
+    repos.yaml.  Switching modes changes the model stamp and triggers a full
+    re-embed on the affected collections.
     """
     root = project_root or PROJECT_ROOT
     vectors_dir = root / "memory" / client / "vectors"
@@ -1127,6 +1214,8 @@ def populate(
 
     if dedup_branches is None:
         dedup_branches = _client_dedup_branches(client, root)
+    if contextual is None:
+        contextual = _client_contextual(client, root)
 
     # Concurrency guard: one populate run per client at a time
     if not _acquire_lock(client, root):
@@ -1135,12 +1224,26 @@ def populate(
         return {"client": client, "total_embedded": 0, "collections_done": 0, "skipped_lock": True}
 
     try:
-        return _populate_locked(
+        summary = _populate_locked(
             client, vectors_dir, batch_size, sleep_secs, max_mem_pct,
-            dry_run, delta, dedup_branches, collections, root,
+            dry_run, delta, dedup_branches, collections, root, contextual,
         )
     finally:
         _release_lock(client, root)
+
+    # Keep the persisted BM25 FTS index in sync with the JSON chunk files
+    # so the first MCP query after a sync never pays the build cost.  The
+    # index has its own locking; failure here must never fail populate.
+    if not dry_run and not summary.get("skipped_lock"):
+        try:
+            from ingest.bm25_fts import refresh_index
+            print("  Refreshing BM25 FTS index...")
+            refresh_index(vectors_dir, blocking=True, verbose=True)
+        except Exception as exc:
+            print(f"  WARNING: BM25 FTS refresh failed ({str(exc)[:80]}) -- "
+                  f"query_memory will refresh it lazily")
+
+    return summary
 
 
 def _populate_locked(
@@ -1154,6 +1257,7 @@ def _populate_locked(
     dedup_branches: bool,
     collections: list[str] | None,
     root: Path,
+    contextual: bool = False,
 ) -> dict:
     """populate() body, executed while holding the per-client lockfile."""
     # Check for DB lock before starting
@@ -1184,6 +1288,9 @@ def _populate_locked(
         print(f"  Branch-delta embedding: ON (use --no-delta to disable)")
     if dedup_branches and delta:
         print(f"  Branch overlay dedup: ON -- non-default collections store only divergent chunks")
+    if contextual:
+        print(f"  Contextual embedding prefixes: ON -- chunks embed with a "
+              f"templated situating context (stamp {_effective_model_name(True)})")
     print(f"  Tip: Run overnight. BM25 search continues working during population.\n")
 
     if dry_run:
@@ -1228,6 +1335,7 @@ def _populate_locked(
                 overlay_stats = _populate_collection_overlay(
                     db, ef, col_name, chunks, info["default_collection"],
                     vectors_dir, batch_size, sleep_secs, max_mem_pct,
+                    contextual,
                 )
             except Exception as exc:
                 print(f"  ERROR: {col_name} failed ({type(exc).__name__}: "
@@ -1257,14 +1365,26 @@ def _populate_locked(
         delete_manifest(vectors_dir, col_name)
 
         # --- Resumability: skip collections already fully populated ---
+        # A full collection only counts as done when its embedding-model
+        # stamp matches this run's mode; a legacy unstamped collection is
+        # accepted only under the historical default (no custom model, no
+        # contextual prefixes) so flipping either setting re-embeds it.
         try:
             existing_col = db.get_collection(col_name)
             existing_count = existing_col.count()
             if existing_count >= chunk_count:
-                print(f"  Skipping {col_name} -- already populated ({existing_count:,} chunks)")
-                collections_skipped += 1
-                total_embedded += existing_count
-                continue
+                stamp = _get_collection_model_stamp(existing_col)
+                model_name = _effective_model_name(contextual)
+                stamp_ok = (stamp == model_name) or (
+                    stamp is None and model_name == "onnx-all-MiniLM-L6-v2"
+                )
+                if stamp_ok:
+                    print(f"  Skipping {col_name} -- already populated ({existing_count:,} chunks)")
+                    collections_skipped += 1
+                    total_embedded += existing_count
+                    continue
+                print(f"  {col_name}: populated but stamped {stamp!r} != "
+                      f"{model_name!r} -- re-embedding")
         except Exception:
             pass  # collection doesn't exist yet
 
@@ -1290,12 +1410,13 @@ def _populate_locked(
                     source_name = col_name
                 delta_stats = _populate_collection_delta(
                     db, collection, chunks, source_name,
-                    batch_size, sleep_secs, max_mem_pct,
+                    batch_size, sleep_secs, max_mem_pct, contextual,
                 )
 
             if delta_stats is None:
                 embedded, batch_times = _embed_chunk_batches(
                     collection, chunks, batch_size, sleep_secs, max_mem_pct,
+                    contextual,
                 )
                 copied = 0
                 present = 0
@@ -1400,6 +1521,7 @@ def run_all_populate(
     delta: bool = True,
     dedup_branches: bool | None = None,
     project_root: Path | None = None,
+    contextual: bool | None = None,
 ):
     """Populate ChromaDB for all given clients."""
     multi = len(clients) > 1
@@ -1426,6 +1548,7 @@ def run_all_populate(
             delta=delta,
             dedup_branches=dedup_branches,
             project_root=project_root,
+            contextual=contextual,
         )
         summaries.append(summary)
 
@@ -1505,6 +1628,13 @@ def main():
     parser.add_argument("--no-dedup-branches", dest="dedup_branches", action="store_false",
                         help="Force branch overlay storage OFF (overrides repos.yaml dedup_branches)")
     parser.set_defaults(dedup_branches=None)
+    parser.add_argument("--contextual", dest="contextual", action="store_true",
+                        help="Force contextual embedding prefixes ON (overrides repos.yaml "
+                             "contextual_embeddings; changes the model stamp -> full re-embed)")
+    parser.add_argument("--no-contextual", dest="contextual", action="store_false",
+                        help="Force contextual embedding prefixes OFF (overrides repos.yaml "
+                             "contextual_embeddings)")
+    parser.set_defaults(contextual=None)
 
     args = parser.parse_args()
 
@@ -1536,6 +1666,7 @@ def main():
             delta=not args.no_delta,
             dedup_branches=args.dedup_branches,
             project_root=PROJECT_ROOT,
+            contextual=args.contextual,
         )
 
 

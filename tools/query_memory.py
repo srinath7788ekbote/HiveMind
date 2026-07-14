@@ -13,6 +13,7 @@ Usage:
 
 import argparse
 import json
+import os
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -33,6 +34,11 @@ JSON_SCORING_TIMEOUT_SECS = 30   # Hard timeout for JSON fallback scoring
 # ---------------------------------------------------------------------------
 _flashrank_ranker = None
 
+# Reranker model is config-swappable (all FlashRank models run locally,
+# free).  Default stays the low-latency ms-marco-MiniLM-L-12-v2; set
+# HIVEMIND_RERANK_MODEL to e.g. "rank-T5-flan" for higher accuracy.
+DEFAULT_RERANK_MODEL = "ms-marco-MiniLM-L-12-v2"
+
 
 def _get_flashrank_ranker():
     """Lazy-initialize FlashRank ranker on first use.
@@ -45,7 +51,9 @@ def _get_flashrank_ranker():
         try:
             from flashrank import Ranker
             _flashrank_ranker = Ranker(
-                model_name="ms-marco-MiniLM-L-12-v2",
+                model_name=os.environ.get(
+                    "HIVEMIND_RERANK_MODEL", DEFAULT_RERANK_MODEL
+                ).strip() or DEFAULT_RERANK_MODEL,
             )
         except ImportError:
             return None
@@ -436,10 +444,13 @@ def query_memory(
                     col_names = filtered
 
             if col_names:
-                from ingest.fast_embed import embed_texts
+                from ingest.fast_embed import embed_query
 
-                # Embed the query with the same function used at ingest
-                query_embedding = embed_texts([query])[0]
+                # Embed the query with the same function used at ingest.
+                # embed_query LRU-caches per query text — agents re-issue
+                # identical phrasings constantly during investigations,
+                # and each cache hit saves a ~200ms ONNX forward pass.
+                query_embedding = embed_query(query)
 
                 # Build where filter once — skip branch filter when collections
                 # are already branch-specific (avoids redundant metadata scan)
@@ -559,9 +570,28 @@ def query_memory(
 
     # ------------------------------------------------------------------
     # Phase 2: BM25 keyword search
+    #
+    # Primary path: persisted SQLite FTS5 index (ingest/bm25_fts.py) —
+    # zero resident RAM, incremental refresh, survives process restarts.
+    # Legacy path: in-RAM rank_bm25 over all JSON files, kept only as a
+    # fallback for Pythons without FTS5 or an unreadable index.
     # ------------------------------------------------------------------
     bm25_results = []
-    bm25, all_chunks = _get_bm25_index(mem_dir / "vectors")
+    fts_results = None
+    try:
+        from ingest.bm25_fts import search_fts
+        fts_results = search_fts(
+            mem_dir / "vectors", query,
+            branch=branch, filter_type=filter_type, limit=20,
+        )
+    except Exception:
+        fts_results = None
+
+    if fts_results is not None:
+        bm25_results = fts_results
+        bm25 = None  # FTS answered — skip the in-RAM fallback entirely
+    else:
+        bm25, all_chunks = _get_bm25_index(mem_dir / "vectors")
     if bm25 is not None:
         query_tokens = _tokenize_bm25(query)
         scores = bm25.get_scores(query_tokens)

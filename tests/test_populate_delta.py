@@ -306,7 +306,11 @@ class TestDeltaPopulate:
                     rec["document"].encode("utf-8")).hexdigest()
                 assert meta["embedding_model"] == EMBEDDING_MODEL_NAME
 
-    def test_model_stamp_mismatch_falls_back_to_full_embed(self, project, capsys):
+    def test_model_stamp_mismatch_forces_reembed_of_stale_source(self, project, capsys):
+        """A fully-populated collection stamped with a DIFFERENT model is no
+        longer skipped: its embeddings live in another embedding space, so
+        populate re-embeds it, and downstream branches may then delta-copy
+        from the freshly re-embedded source."""
         self._seed_jsons(project)
         # Pre-populate the source collection with an OLD model stamp
         main = project["db"].get_or_create_collection("repoA_main")
@@ -323,10 +327,21 @@ class TestDeltaPopulate:
         summary = _run_populate(project)
         out = capsys.readouterr().out
 
+        # The stale stamp is detected both by the resumability check and by
+        # the self-delta source check, forcing a full re-embed of main
         assert "model stamp mismatch" in out
-        assert summary["total_copied"] == 0
+        assert "re-embedding" in out
+        main = project["db"].collections["repoA_main"]
+        for rec in main.store.values():
+            assert rec["metadata"]["embedding_model"] == EMBEDDING_MODEL_NAME
+
+        # release_1 then copies its shared chunks from the RE-EMBEDDED main
+        # (current stamp), so the copies are in the current embedding space
+        assert summary["total_copied"] == 2
+        assert summary["total_embedded"] == 4  # 3 main re-embed + 1 release miss
         release = project["db"].collections["repoA_release_1"]
-        assert all(rec["inferred"] for rec in release.store.values())
+        assert release.store["r1"]["embedding"] == main.store["m1"]["embedding"]
+        assert release.store["r3"]["inferred"] is True
 
     def test_no_delta_flag_forces_full_embedding(self, project):
         self._seed_jsons(project)
