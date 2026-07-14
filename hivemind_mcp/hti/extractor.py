@@ -5,7 +5,6 @@ metadata) and a flat list of addressable nodes with full content.
 """
 
 import json
-import sys
 import warnings
 from pathlib import Path
 
@@ -135,7 +134,7 @@ def extract_yaml_tree(file_path: str, max_depth: int = 8) -> tuple:
             return ({"_error": "Neither ruamel.yaml nor pyyaml installed"}, [])
         except Exception as e:
             return ({"_error": f"YAML parse error: {e}"}, [])
-    except Exception as e:
+    except Exception:
         # ruamel parse error — try pyyaml
         try:
             import yaml

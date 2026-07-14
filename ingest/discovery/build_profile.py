@@ -6,10 +6,8 @@ This is the client's architecture fingerprint used by agents.
 """
 
 import json
-import os
 import time
 from pathlib import Path
-from typing import Optional
 
 from ingest.discovery.discover_repo_type import discover_repo_type
 from ingest.discovery.discover_services import discover_services

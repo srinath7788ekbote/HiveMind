@@ -13,9 +13,7 @@ Supported types:
   - unknown
 """
 
-import os
 from pathlib import Path
-from typing import Optional
 
 
 def discover_repo_type(repo_path: str) -> dict:

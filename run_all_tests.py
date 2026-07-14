@@ -11,7 +11,6 @@ Usage:
     python run_all_tests.py --integration # Integration tests only
 """
 
-import os
 import sys
 import time
 import unittest

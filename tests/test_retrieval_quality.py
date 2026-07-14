@@ -117,7 +117,7 @@ class TestQueryMemoryAddsQuality(unittest.TestCase):
         import tools.query_memory as qm
 
         client_name = "testclient_quality"
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         tmp_root = Path(tmp.name)
         mem_dir = tmp_root / "memory" / client_name / "vectors"

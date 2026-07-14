@@ -76,7 +76,7 @@ def generate_markdown_report(evaluations: list, client: str, total_duration_ms: 
     lines.append(f"**Client:** {client}")
     lines.append(f"**Total Duration:** {total_duration_ms / 1000:.1f}s")
     lines.append(f"**Questions:** {len(evaluations)}")
-    lines.append(f"**Scoring:** 3=correct+citation+path | 2=correct+citation | 1=correct only | 0=wrong/missing")
+    lines.append("**Scoring:** 3=correct+citation+path | 2=correct+citation | 1=correct only | 0=wrong/missing")
     lines.append("")
     lines.append("---")
     lines.append("")

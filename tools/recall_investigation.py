@@ -198,7 +198,7 @@ def main():
         if inv.get("tags"):
             print(f"  Tags: {', '.join(inv['tags'])}")
         if inv.get("files_cited"):
-            print(f"  Files:")
+            print("  Files:")
             for fc in inv["files_cited"]:
                 if isinstance(fc, dict):
                     print(f"    - {fc.get('file_path', '')} [{fc.get('repo', '')}:{fc.get('branch', '')}]")

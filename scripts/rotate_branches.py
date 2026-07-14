@@ -434,7 +434,6 @@ def rotate(client: str, keep: int | None = None, *,
         for branch in sorted(removed):
             summary = cleanup_branch(client, branch, repos_shared,
                                      dry_run=dry_run, project_root=root)
-            repo_count = len(repos_shared)
             if summary["sync_state_keys"]:
                 print(f"{PREFIX} {tag}Cleanup: deleted sync_state entries for "
                       f"{branch} ({summary['sync_state_keys']} keys)")

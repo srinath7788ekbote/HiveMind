@@ -29,7 +29,7 @@ class _GraphFixture(unittest.TestCase):
         import tools.query_memory as qm
         self.qm = qm
 
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         tmp_root = Path(tmp.name)
         mem_dir = tmp_root / "memory" / self.CLIENT
@@ -143,7 +143,7 @@ class TestMissingClient(unittest.TestCase):
     def test_missing_graph_db(self):
         import tools.query_graph as qg
         import tools.query_memory as qm
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         tmp_root = Path(tmp.name)
         with patch.object(qg, "PROJECT_ROOT", tmp_root), \

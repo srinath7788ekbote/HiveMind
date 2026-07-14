@@ -8,7 +8,6 @@ and parses inter-layer dependencies.
 
 import re
 from pathlib import Path
-from typing import Optional
 
 
 def _extract_layer_number(name: str) -> float:
@@ -124,7 +123,7 @@ def discover_infra_layers(repo_paths: list[str]) -> list[dict]:
                 tf_files = list(item.glob("*.tf"))
                 if tf_files:
                     layer = _parse_layer(item, repo_path)
-                    if not any(l["name"] == layer["name"] for l in layers):
+                    if not any(existing["name"] == layer["name"] for existing in layers):
                         layers.append(layer)
 
-    return sorted(layers, key=lambda l: l["order"])
+    return sorted(layers, key=lambda layer_entry: layer_entry["order"])

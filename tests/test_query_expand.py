@@ -98,7 +98,7 @@ class _ExpandFixture(unittest.TestCase):
         import tools.query_memory as qm
         self.qm = qm
         self.client = "testclient_expand"
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         tmp_root = Path(tmp.name)
         mem_dir = tmp_root / "memory" / self.client / "vectors"
@@ -186,7 +186,7 @@ class TestQueryExpandNoResults(unittest.TestCase):
 
     def test_no_results_contract(self):
         import tools.query_memory as qm
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         with patch.object(qm, "PROJECT_ROOT", Path(tmp.name)):
             result = query_expand("nonexistent_client_xyz", "anything",

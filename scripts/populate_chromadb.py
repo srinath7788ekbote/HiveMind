@@ -1285,13 +1285,13 @@ def _populate_locked(
     print(f"\n  Total chunks: {total_chunks:,}")
     print(f"  Estimated time: {est} (batch size {batch_size}, {sleep_secs}s sleep)")
     if delta:
-        print(f"  Branch-delta embedding: ON (use --no-delta to disable)")
+        print("  Branch-delta embedding: ON (use --no-delta to disable)")
     if dedup_branches and delta:
-        print(f"  Branch overlay dedup: ON -- non-default collections store only divergent chunks")
+        print("  Branch overlay dedup: ON -- non-default collections store only divergent chunks")
     if contextual:
         print(f"  Contextual embedding prefixes: ON -- chunks embed with a "
               f"templated situating context (stamp {_effective_model_name(True)})")
-    print(f"  Tip: Run overnight. BM25 search continues working during population.\n")
+    print("  Tip: Run overnight. BM25 search continues working during population.\n")
 
     if dry_run:
         return {"client": client, "total_embedded": 0, "collections_done": 0, "dry_run": True}

@@ -171,7 +171,7 @@ def _bootstrap_state_from_branch_index(
     if state:
         _save_state(client, state, root)
         print(f"  [i] Bootstrapped sync state for {seeded} repo/branch pairs")
-        print(f"      Future syncs will only detect changes from this point.")
+        print("      Future syncs will only detect changes from this point.")
 
     return state
 
@@ -406,7 +406,6 @@ def show_status(clients: list[str], project_root: Path | None = None):
 
         for repo in repos:
             repo_name = repo.get("name", "unknown")
-            repo_path = repo.get("path", "")
             branches = repo.get("branches", ["main"])
             for branch in branches:
                 key = f"{repo_name}/{branch}"
@@ -647,10 +646,10 @@ def sync_client(
     # Auto-bootstrap: if no sync state exists, seed from current HEAD commits
     # so we don't re-index everything on the first sync.
     if not state:
-        print(f"  [i] No sync state found — bootstrapping from current HEAD commits...")
+        print("  [i] No sync state found — bootstrapping from current HEAD commits...")
         state = _bootstrap_state_from_branch_index(client, repos, root)
         if state:
-            print(f"      Run 'make sync' again to detect only new changes.")
+            print("      Run 'make sync' again to detect only new changes.")
             return {
                 "client": client,
                 "synced": 0,

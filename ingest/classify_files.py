@@ -10,10 +10,7 @@ Supported classifications:
     dockerfile, readme, skip, unknown
 """
 
-import os
-import re
 from pathlib import Path
-from typing import Optional
 
 
 # File extensions to skip entirely

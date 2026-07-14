@@ -135,7 +135,7 @@ def watch(
                 for r in updated:
                     print(f"    {r['repo']}:{r['branch']} — {r.get('changed_files', '?')} files")
             else:
-                print(f"  All repos up to date")
+                print("  All repos up to date")
         except Exception as e:
             print(f"  ERROR during sync: {e}", file=sys.stderr)
 

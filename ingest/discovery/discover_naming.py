@@ -12,7 +12,6 @@ Returns patterns with confidence scores.
 
 import re
 from pathlib import Path
-from typing import Optional
 from collections import Counter
 
 

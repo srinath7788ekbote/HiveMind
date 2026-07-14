@@ -10,7 +10,6 @@ No API calls — all embedding happens locally.
 import hashlib
 import json
 import os
-import re
 import sys
 import time
 from pathlib import Path

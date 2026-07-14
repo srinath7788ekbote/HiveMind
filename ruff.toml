@@ -1,0 +1,29 @@
+# Ruff configuration — run with `make lint` (ruff check .)
+#
+# Conservative rule set on purpose: catch real defects (syntax errors,
+# undefined names, unused/duplicate imports, f-string bugs) without
+# imposing a style war on a working codebase. Tighten incrementally.
+
+target-version = "py312"
+line-length = 120
+
+extend-exclude = [
+    ".venv",
+    "memory",
+    "benchmarks/results*",
+]
+
+[lint]
+# E4/E7/E9: import placement, statement, and runtime-error classes
+# F: pyflakes — undefined names, unused imports/variables, duplicates
+select = ["E4", "E7", "E9", "F"]
+
+# E402 (import not at top) is idiomatic here: every entry point inserts
+# PROJECT_ROOT into sys.path before importing project modules.
+ignore = ["E402"]
+
+[lint.per-file-ignores]
+# Test modules import fixtures/tools mid-file after sys.path setup and
+# re-import inside test methods for patching; unused captures (F841) are
+# usually deliberate "call must not crash" assertions.
+"tests/*" = ["F401", "F811", "F841", "E741", "E731"]

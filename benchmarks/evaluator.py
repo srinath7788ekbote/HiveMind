@@ -10,8 +10,6 @@ Scoring rubric:
     0 = no results, all errors, or no content matches at all
 """
 
-import json
-import re
 
 
 def _check_no_error(result: dict) -> bool:
@@ -77,7 +75,6 @@ def _check_content_any(result: dict, patterns: list[str]) -> bool:
 
 def _check_result_count_gte(result: dict, threshold: int) -> bool:
     """Return True if result count metrics >= threshold."""
-    text = result.get("accumulated_text", "")
     # Look for common count patterns in results
     for tr in result.get("tool_results", []):
         raw = tr.get("result")

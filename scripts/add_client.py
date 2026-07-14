@@ -8,7 +8,6 @@ Usage:
     python scripts/add_client.py
 """
 
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -302,7 +301,7 @@ def main():
     print("\nDone! Next steps:")
     print(f"  1. make crawl CLIENT={client_name}    (if you skipped crawl above)")
     print(f"  2. make chromadb CLIENT={client_name}  (populate vector store)")
-    print(f"  3. make server                         (start MCP server)")
+    print("  3. make server                         (start MCP server)")
 
 
 if __name__ == "__main__":

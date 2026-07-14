@@ -10,10 +10,8 @@ Finds service definitions across all repo types:
 Returns deduplicated list of services with source info.
 """
 
-import os
 import re
 from pathlib import Path
-from typing import Optional
 
 
 def _normalize_service_name(name: str) -> str:

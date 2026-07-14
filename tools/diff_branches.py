@@ -10,7 +10,6 @@ Usage:
 """
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -44,7 +43,7 @@ def diff_branches(
             categories: dict[str, int] — count by type
             summary: str
     """
-    from sync.git_utils import diff_branches as git_diff, get_file_content_at_branch
+    from sync.git_utils import diff_branches as git_diff
     from ingest.classify_files import classify_file
 
     config = _load_config(client)
@@ -219,17 +218,17 @@ def main():
     print(result["summary"])
 
     if result["files_added"]:
-        print(f"\n--- Added ---")
+        print("\n--- Added ---")
         for f in result["files_added"]:
             print(f"  [{f['type']}] {f['path']}")
 
     if result["files_modified"]:
-        print(f"\n--- Modified ---")
+        print("\n--- Modified ---")
         for f in result["files_modified"]:
             print(f"  [{f['type']}] {f['path']}")
 
     if result["files_deleted"]:
-        print(f"\n--- Deleted ---")
+        print("\n--- Deleted ---")
         for f in result["files_deleted"]:
             print(f"  [{f['type']}] {f['path']}")
 

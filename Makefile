@@ -38,6 +38,7 @@ help:
 	@echo    make status             Show KB status (all clients)
 	@echo    make status CLIENT=xxx  Show KB status (one client)
 	@echo    make test               Run test suite
+	@echo    make lint               Run ruff linter (config: ruff.toml)
 	@echo    make server             Start MCP server
 	@echo    make start              Start HiveMind background watcher
 	@echo    make stop               Stop HiveMind background watcher
@@ -267,6 +268,12 @@ endif
 test:
 	@.venv\Scripts\python -m pytest tests\ -v
 
+# ── lint ─────────────────────────────────────────────────
+# Ruff: syntax errors, undefined names, unused/duplicate imports.
+# Config in ruff.toml (conservative rule set).
+lint:
+	@.venv\Scripts\ruff check .
+
 # ── server ────────────────────────────────────────────────
 server:
 	@.venv\Scripts\python hivemind_mcp\hivemind_server.py
@@ -486,4 +493,4 @@ endif
 	@echo ============================================
 endif
 
-.PHONY: help setup crawl-all crawl sync full-sync bootstrap-embed chromadb chromadb-all gc doctor nightly-setup restamp status test server add-client docs verify recall save-investigation start stop hti-migrate hti-index hti-status hti-setup benchmark benchmark-v1 benchmark-quick benchmark-report check-freshness rotate-branches rebuild-branches
+.PHONY: help setup crawl-all crawl sync full-sync bootstrap-embed chromadb chromadb-all gc doctor nightly-setup restamp status test lint server add-client docs verify recall save-investigation start stop hti-migrate hti-index hti-status hti-setup benchmark benchmark-v1 benchmark-quick benchmark-report check-freshness rotate-branches rebuild-branches

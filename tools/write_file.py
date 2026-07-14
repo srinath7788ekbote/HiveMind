@@ -40,8 +40,6 @@ from sync.repo_resolver import (
     find_repo_path as _resolve_repo_path,
     ensure_within_repo,
     validate_ref,
-    PathTraversalError,
-    InvalidRefError,
 )
 
 

@@ -5,10 +5,7 @@ Detects changes in repos since last indexing and updates only
 the affected chunks, graph edges, and entities.
 """
 
-import json
-import os
 import sys
-import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -16,7 +13,6 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from sync.git_utils import fetch, get_head_hash, get_changed_files_since
 from ingest.branch_indexer import BranchIndex
-from ingest.classify_files import classify_file
 from ingest.embed_chunks import embed_repo
 from ingest.extract_relationships import extract_relationships, save_to_graph_db
 

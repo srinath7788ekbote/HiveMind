@@ -194,7 +194,7 @@ def main():
         print(f"Error: {result['error']}")
         sys.exit(1)
 
-    print(f"Investigation saved successfully.")
+    print("Investigation saved successfully.")
     print(f"  ID: {result['id']}")
     print(f"  Path: {result['path']}")
 

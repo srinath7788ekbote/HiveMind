@@ -12,7 +12,6 @@ Usage:
 
 import argparse
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -24,7 +23,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from ingest.discovery.build_profile import build_profile
 from ingest.extract_relationships import extract_relationships, save_to_graph_db
 from ingest.embed_chunks import embed_repo
-from ingest.branch_indexer import BranchIndex, get_current_branch, get_repo_branches, classify_branch_tier
+from ingest.branch_indexer import BranchIndex, get_current_branch
 from ingest.classify_files import classify_directory, classify_file_list
 from sync.git_utils import (
     get_head_hash,
@@ -303,7 +302,7 @@ def crawl(
 
                 # Classify files — fast path when changed_files is provided
                 if verbose:
-                    print(f"      [1/3] Classifying files...", end="", flush=True)
+                    print("      [1/3] Classifying files...", end="", flush=True)
                 if abs_changed:
                     classifications = classify_file_list(abs_changed, repo_path)
                 else:
@@ -314,7 +313,7 @@ def crawl(
 
                 # Extract relationships — only from changed files when available
                 if verbose:
-                    print(f"      [2/3] Extracting relationships...", end="", flush=True)
+                    print("      [2/3] Extracting relationships...", end="", flush=True)
                 if abs_changed and len(abs_changed) < 200:
                     # For small change sets, extract from changed files only
                     # (existing edges from unchanged files are already in graph DB)
@@ -332,7 +331,7 @@ def crawl(
 
                 # Embed chunks — mtime-based skip handles incremental automatically
                 if verbose:
-                    print(f"      [3/3] Embedding chunks...", flush=True)
+                    print("      [3/3] Embedding chunks...", flush=True)
                 result = embed_repo(
                     repo_path=repo_path,
                     memory_dir=str(mem_dir),
@@ -389,7 +388,7 @@ def crawl(
         if verbose:
             print("\n  Building discovered profile...")
 
-        profile = build_profile(
+        build_profile(
             client_name=client,
             repo_configs=repos,
             output_dir=str(mem_dir),

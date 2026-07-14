@@ -153,42 +153,42 @@ class TestGetActiveClientTool(unittest.TestCase):
 
     def test_get_active_client_reads_file(self):
         """get_active_client returns the client name from active_client.txt."""
-        from hivemind_mcp.hivemind_server import hivemind_get_active_client, ACTIVE_CLIENT_FILE
-        # Patch the file path
+        from hivemind_mcp.hivemind_server import hivemind_get_active_client
+        # Patch the file path (canonical home: hivemind_mcp.tools.common)
         self.client_file.write_text("dfin\n", encoding="utf-8")
-        import hivemind_mcp.hivemind_server as srv
-        original = srv.ACTIVE_CLIENT_FILE
-        srv.ACTIVE_CLIENT_FILE = self.client_file
+        import hivemind_mcp.tools.common as common
+        original = common.ACTIVE_CLIENT_FILE
+        common.ACTIVE_CLIENT_FILE = self.client_file
         try:
             result = json.loads(asyncio.run(hivemind_get_active_client()))
             self.assertEqual(result["client"], "dfin")
         finally:
-            srv.ACTIVE_CLIENT_FILE = original
+            common.ACTIVE_CLIENT_FILE = original
 
     def test_get_active_client_missing_file(self):
         """get_active_client returns error when file doesn't exist."""
         from hivemind_mcp.hivemind_server import hivemind_get_active_client
-        import hivemind_mcp.hivemind_server as srv
-        original = srv.ACTIVE_CLIENT_FILE
-        srv.ACTIVE_CLIENT_FILE = self.test_dir / "nonexistent.txt"
+        import hivemind_mcp.tools.common as common
+        original = common.ACTIVE_CLIENT_FILE
+        common.ACTIVE_CLIENT_FILE = self.test_dir / "nonexistent.txt"
         try:
             result = json.loads(asyncio.run(hivemind_get_active_client()))
             self.assertIn("error", result)
         finally:
-            srv.ACTIVE_CLIENT_FILE = original
+            common.ACTIVE_CLIENT_FILE = original
 
     def test_get_active_client_empty_file(self):
         """get_active_client returns error when file is empty."""
         from hivemind_mcp.hivemind_server import hivemind_get_active_client
         self.client_file.write_text("", encoding="utf-8")
-        import hivemind_mcp.hivemind_server as srv
-        original = srv.ACTIVE_CLIENT_FILE
-        srv.ACTIVE_CLIENT_FILE = self.client_file
+        import hivemind_mcp.tools.common as common
+        original = common.ACTIVE_CLIENT_FILE
+        common.ACTIVE_CLIENT_FILE = self.client_file
         try:
             result = json.loads(asyncio.run(hivemind_get_active_client()))
             self.assertIn("error", result)
         finally:
-            srv.ACTIVE_CLIENT_FILE = original
+            common.ACTIVE_CLIENT_FILE = original
 
 
 class TestGetActiveBranchTool(unittest.TestCase):
@@ -205,36 +205,39 @@ class TestGetActiveBranchTool(unittest.TestCase):
         """get_active_branch returns the branch from active_branch.txt."""
         self.branch_file.write_text("release_26_3\n", encoding="utf-8")
         import hivemind_mcp.hivemind_server as srv
-        original = srv.ACTIVE_BRANCH_FILE
-        srv.ACTIVE_BRANCH_FILE = self.branch_file
+        import hivemind_mcp.tools.common as common
+        original = common.ACTIVE_BRANCH_FILE
+        common.ACTIVE_BRANCH_FILE = self.branch_file
         try:
             result = json.loads(asyncio.run(srv.hivemind_get_active_branch()))
             self.assertEqual(result["branch"], "release_26_3")
         finally:
-            srv.ACTIVE_BRANCH_FILE = original
+            common.ACTIVE_BRANCH_FILE = original
 
     def test_get_active_branch_missing_file(self):
         """get_active_branch returns error when file doesn't exist."""
         import hivemind_mcp.hivemind_server as srv
-        original = srv.ACTIVE_BRANCH_FILE
-        srv.ACTIVE_BRANCH_FILE = self.test_dir / "nonexistent.txt"
+        import hivemind_mcp.tools.common as common
+        original = common.ACTIVE_BRANCH_FILE
+        common.ACTIVE_BRANCH_FILE = self.test_dir / "nonexistent.txt"
         try:
             result = json.loads(asyncio.run(srv.hivemind_get_active_branch()))
             self.assertIn("error", result)
         finally:
-            srv.ACTIVE_BRANCH_FILE = original
+            common.ACTIVE_BRANCH_FILE = original
 
     def test_get_active_branch_empty_file(self):
         """get_active_branch returns error when file is empty."""
         self.branch_file.write_text("  \n", encoding="utf-8")
         import hivemind_mcp.hivemind_server as srv
-        original = srv.ACTIVE_BRANCH_FILE
-        srv.ACTIVE_BRANCH_FILE = self.branch_file
+        import hivemind_mcp.tools.common as common
+        original = common.ACTIVE_BRANCH_FILE
+        common.ACTIVE_BRANCH_FILE = self.branch_file
         try:
             result = json.loads(asyncio.run(srv.hivemind_get_active_branch()))
             self.assertIn("error", result)
         finally:
-            srv.ACTIVE_BRANCH_FILE = original
+            common.ACTIVE_BRANCH_FILE = original
 
 
 class TestToolErrorHandling(unittest.TestCase):

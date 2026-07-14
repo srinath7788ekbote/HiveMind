@@ -10,7 +10,6 @@ Finds secret definitions and detects naming patterns:
 
 import re
 from pathlib import Path
-from typing import Optional
 
 
 def _discover_kv_secrets(repo_path: Path) -> list[dict]:

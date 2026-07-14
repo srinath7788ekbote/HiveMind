@@ -11,7 +11,6 @@ Returns list of environments with tier classification.
 
 import re
 from pathlib import Path
-from typing import Optional
 
 
 TIER_PATTERNS = {
