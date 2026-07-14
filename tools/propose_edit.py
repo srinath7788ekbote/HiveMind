@@ -22,8 +22,6 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import yaml
-
 # Force UTF-8 output on Windows to avoid charmap encoding errors
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
@@ -33,39 +31,25 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from sync.branch_protection import BranchProtection
+from sync.repo_resolver import (
+    find_repo_path as _resolve_repo_path,
+    ensure_within_repo,
+    PathTraversalError,
+)
 from tools.read_file import read_file as hm_read_file
 
 
 # ---------------------------------------------------------------------------
-# Repo Resolution (same pattern as read_file / write_file)
+# Repo Resolution (shared logic in sync/repo_resolver.py)
 # ---------------------------------------------------------------------------
 
 def _find_repo_path(client: str, repo_name: str) -> str:
-    """Find the local path for a repo from clients/<client>/repos.yaml."""
-    repos_yaml = PROJECT_ROOT / "clients" / client / "repos.yaml"
-    if not repos_yaml.exists():
-        raise FileNotFoundError(
-            f"Client config not found: {repos_yaml}\n"
-            f"Ensure clients/{client}/repos.yaml exists."
-        )
+    """Find the local path for a repo from clients/<client>/repos.yaml.
 
-    with open(repos_yaml, "r", encoding="utf-8") as f:
-        config = yaml.safe_load(f)
-
-    repos = config.get("repos", [])
-    for repo in repos:
-        if repo.get("name") == repo_name:
-            repo_path = repo.get("path", "")
-            if not repo_path:
-                raise ValueError(
-                    f"Repo '{repo_name}' has no path in {repos_yaml}"
-                )
-            return repo_path
-
-    available = [r.get("name", "?") for r in repos]
-    raise ValueError(
-        f"Repo '{repo_name}' not found in {repos_yaml}.\n"
-        f"Available repos: {', '.join(available)}"
+    Write path: exact repo name required (no fuzzy auto-resolve).
+    """
+    return _resolve_repo_path(
+        client, repo_name, project_root=PROJECT_ROOT, allow_fuzzy=False
     )
 
 
@@ -217,7 +201,13 @@ def propose_edit(
             )
             return result
 
-        target_path = Path(repo_path) / file_path
+        try:
+            target_path = ensure_within_repo(repo_path, file_path)
+        except PathTraversalError as e:
+            result["action"] = "blocked"
+            result["note"] = f"Path rejected: {e}. Edit NOT applied."
+            return result
+
         target_path.parent.mkdir(parents=True, exist_ok=True)
         target_path.write_text(new_content, encoding="utf-8")
 

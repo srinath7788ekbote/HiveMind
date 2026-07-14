@@ -22,13 +22,9 @@ Workflow:
 
 import argparse
 import os
-import os
 import re
 import sys
-import time
 from pathlib import Path
-
-import yaml
 
 # Force UTF-8 output on Windows to avoid charmap encoding errors
 if sys.platform == "win32":
@@ -39,7 +35,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from sync.git_utils import run_git
-from sync.branch_protection import BranchProtection, ProtectedBranchError, BranchCreationError
+from sync.branch_protection import BranchCreationError
+from sync.repo_resolver import (
+    find_repo_path as _resolve_repo_path,
+    ensure_within_repo,
+    validate_ref,
+    PathTraversalError,
+    InvalidRefError,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -103,131 +106,34 @@ def get_branch_name(prompt: str, source_branch: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Repo Resolution
+# Repo Resolution (shared logic in sync/repo_resolver.py)
 # ---------------------------------------------------------------------------
-
-def _guess_repo_type(file_path: str = "", content: str = "") -> list:
-    """
-    Guess the likely repo type/platform from a file path and content.
-    Returns a list of type/platform hints (e.g., ['cicd', 'harness']).
-    """
-    hints = []
-    fp = file_path.lower()
-    c = content.lower() if content else ""
-
-    # CI/CD / Harness signals
-    if any(kw in fp for kw in ['pipeline', 'stage', 'step', '.harness']):
-        hints.extend(['cicd', 'harness'])
-    if any(kw in c for kw in ['pipeline:', 'stage:', 'step:', 'type: pipeline']):
-        hints.extend(['cicd', 'harness'])
-
-    # Terraform signals
-    if fp.endswith(('.tf', '.tfvars')) or 'terraform' in fp:
-        hints.extend(['infrastructure', 'terraform'])
-    if any(kw in c for kw in ['resource "', 'provider "', 'module "', 'terraform {']):
-        hints.extend(['infrastructure', 'terraform'])
-
-    # Helm signals
-    if any(kw in fp for kw in ['values', 'chart', 'templates/', 'helm']):
-        hints.extend(['mixed', 'helm'])
-    if any(kw in c for kw in ['apiversion:', 'kind:', 'helm.sh']):
-        hints.extend(['mixed', 'helm'])
-
-    return list(set(hints))
-
 
 def find_repo_path(client: str, repo_name: str, file_path: str = "", content: str = "") -> str:
     """
     Find the local path for a repo from clients/<client>/repos.yaml.
 
+    Write path: the repo name must match EXACTLY.  Fuzzy auto-resolve is
+    deliberately disabled here — silently writing into a
+    substring-matched repo is how content ends up in the wrong place.
+    Near-misses are reported as suggestions in the error instead.
+
     Args:
         client: Client name (e.g., 'dfin').
         repo_name: Repository name (e.g., 'dfin-harness-pipelines').
-        file_path: Optional file path hint for type-based disambiguation.
-        content: Optional content hint for type-based disambiguation.
+        file_path: Unused (kept for signature compatibility).
+        content: Unused (kept for signature compatibility).
 
     Returns:
         Absolute local path to the repo.
 
     Raises:
         FileNotFoundError: If repos.yaml is missing.
-        ValueError: If repo is not found in repos.yaml.
+        ValueError: If repo is not found by exact name in repos.yaml.
     """
-    repos_yaml = PROJECT_ROOT / "clients" / client / "repos.yaml"
-    if not repos_yaml.exists():
-        raise FileNotFoundError(
-            f"Client config not found: {repos_yaml}\n"
-            f"Ensure clients/{client}/repos.yaml exists."
-        )
-
-    with open(repos_yaml, "r", encoding="utf-8") as f:
-        config = yaml.safe_load(f)
-
-    repos = config.get("repos", [])
-    for repo in repos:
-        if repo.get("name") == repo_name:
-            repo_path = repo.get("path", "")
-            if not repo_path:
-                raise ValueError(
-                    f"Repo '{repo_name}' has no path in {repos_yaml}"
-                )
-            return repo_path
-
-    available = [r.get("name", "?") for r in repos]
-
-    # Fuzzy match: check if repo_name is a substring of any repo or vice versa
-    fuzzy = [
-        r.get("name", "")
-        for r in repos
-        if repo_name.lower() in r.get("name", "").lower()
-        or r.get("name", "").lower() in repo_name.lower()
-    ]
-    if len(fuzzy) == 1:
-        # Unambiguous fuzzy match — use it
-        match = fuzzy[0]
-        matched_repo = next(r for r in repos if r.get("name") == match)
-        repo_path = matched_repo.get("path", "")
-        if repo_path:
-            print(
-                f"[WARN] Repo '{repo_name}' not found exactly; "
-                f"auto-resolved to '{match}'.",
-                file=sys.stderr,
-            )
-            return repo_path
-    elif len(fuzzy) > 1:
-        # Multiple fuzzy matches — try type-based disambiguation using
-        # the file_path extension or content hints
-        type_hints = _guess_repo_type(file_path, content)
-        scored = []
-        for name in fuzzy:
-            repo_entry = next(r for r in repos if r.get("name") == name)
-            score = 0
-            rtype = repo_entry.get("type", "").lower()
-            rplatform = repo_entry.get("platform", "").lower()
-            for hint_type in type_hints:
-                if hint_type in (rtype, rplatform):
-                    score += 2
-            scored.append((name, score))
-        scored.sort(key=lambda x: x[1], reverse=True)
-        if scored[0][1] > scored[1][1]:
-            match = scored[0][0]
-            matched_repo = next(r for r in repos if r.get("name") == match)
-            repo_path = matched_repo.get("path", "")
-            if repo_path:
-                print(
-                    f"[WARN] Repo '{repo_name}' not found exactly; "
-                    f"auto-resolved to '{match}' (type-based disambiguation).",
-                    file=sys.stderr,
-                )
-                return repo_path
-
-    hint = ""
-    if fuzzy:
-        hint = f"\nDid you mean one of: {', '.join(fuzzy)}?"
-
-    raise ValueError(
-        f"Repo '{repo_name}' not found in {repos_yaml}.\n"
-        f"Available repos: {', '.join(available)}{hint}"
+    return _resolve_repo_path(
+        client, repo_name, project_root=PROJECT_ROOT, allow_fuzzy=False,
+        file_path=file_path, content=content,
     )
 
 
@@ -257,6 +163,11 @@ def write_file(
     Returns:
         Dict with keys: branch_created, file_written, repo_name, repo_path, source_branch
     """
+    # 0. Validate untrusted inputs BEFORE any disk or git access:
+    #    the source branch must be a safe refname (no option injection)
+    #    and the target file path must stay inside the repo.
+    validate_ref(branch)
+
     # 1. Resolve repo path
     repo_path = find_repo_path(client, repo_name, file_path, content)
     if not os.path.isdir(repo_path):
@@ -264,6 +175,10 @@ def write_file(
             f"Repo directory not found: {repo_path}\n"
             f"Clone the repo first, then update clients/{client}/repos.yaml."
         )
+
+    # Containment check (raises PathTraversalError) — fail fast before
+    # the working copy is touched.
+    full_path = ensure_within_repo(repo_path, file_path)
 
     # 2. Checkout source branch and pull latest
     code, _, stderr = run_git(repo_path, ["checkout", branch])
@@ -278,8 +193,6 @@ def write_file(
         pass
 
     # 3. Create safe working branch
-    bp = BranchProtection()
-
     if intent:
         branch_name = get_branch_name(intent, branch)
     else:
@@ -302,8 +215,7 @@ def write_file(
             f"Failed to create branch '{branch_name}': {stderr}"
         )
 
-    # 4. Write the file
-    full_path = Path(repo_path) / file_path
+    # 4. Write the file (full_path was containment-checked in step 0)
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(content, encoding="utf-8")
 

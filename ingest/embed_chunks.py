@@ -87,12 +87,19 @@ def _file_to_chunks(
     branch: str = "default",
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     overlap: int = DEFAULT_CHUNK_OVERLAP,
+    scrub_secrets: bool = True,
 ) -> list[dict]:
     """
     Read a file and split it into chunks with metadata.
 
     Tries structure-aware chunking first for YAML/HCL/Helm files.
     Falls back to fixed-size chunking for all other files or on failure.
+
+    When scrub_secrets is True (default), secret VALUES (private keys,
+    cloud tokens, plaintext passwords) are redacted from the file text
+    BEFORE chunking so they never enter the knowledge base.  Key names
+    and secret *references* (${VAR}, Key Vault URIs, secretRef names)
+    are preserved — see ingest/secret_scrubber.py.
 
     Returns list of dicts with:
         id, text, metadata (file_path, repo, branch, chunk_index, file_type)
@@ -108,6 +115,10 @@ def _file_to_chunks(
 
     if not text.strip():
         return []
+
+    if scrub_secrets:
+        from ingest.secret_scrubber import scrub_text
+        text, _ = scrub_text(text)
 
     repo_name = Path(repo_root).name
 
@@ -326,6 +337,7 @@ def embed_repo(
     file_extensions: Optional[set] = None,
     verbose: bool = False,
     skip_embed: bool = False,
+    scrub_secrets: bool = True,
 ) -> dict:
     """
     Embed all relevant files from a repository into ChromaDB.
@@ -343,10 +355,16 @@ def embed_repo(
             no ChromaDB writes, no embedding model. Use this to regenerate
             chunk JSONs cheaply and let populate_chromadb.py (branch-delta)
             handle the embedding.
+        scrub_secrets: Redact secret values from chunk text before indexing
+            (default True). Per-client opt-out via ``scrub_secrets: false``
+            in repos.yaml; global opt-out via HIVEMIND_SCRUB_SECRETS=0.
 
     Returns:
         dict with keys: chunk_count, file_count, collection_name, skipped_files
     """
+    if os.environ.get("HIVEMIND_SCRUB_SECRETS", "").lower() in ("0", "false", "no"):
+        scrub_secrets = False
+
     repo = Path(repo_path)
     mem = Path(memory_dir)
     mem.mkdir(parents=True, exist_ok=True)
@@ -393,7 +411,8 @@ def embed_repo(
             skipped_files += 1
             continue
 
-        chunks = _file_to_chunks(str(file_path), str(repo), branch, chunk_size)
+        chunks = _file_to_chunks(str(file_path), str(repo), branch, chunk_size,
+                                 scrub_secrets=scrub_secrets)
         if chunks:
             all_chunks.extend(chunks)
             file_count += 1

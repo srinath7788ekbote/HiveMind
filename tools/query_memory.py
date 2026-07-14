@@ -403,7 +403,11 @@ def query_memory(
     except ImportError:
         chromadb = None
 
-    if chromadb is not None:
+    # Only open ChromaDB when the client's vectors dir already exists.
+    # PersistentClient CREATES the directory it is pointed at, so querying
+    # a nonexistent/typo'd client would otherwise scaffold a junk
+    # memory/<client>/vectors/ with an empty chroma.sqlite3.
+    if chromadb is not None and (mem_dir / "vectors").is_dir():
         try:
             vectors_path = str(mem_dir / "vectors")
             if vectors_path not in _chromadb_clients:

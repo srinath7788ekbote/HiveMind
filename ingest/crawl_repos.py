@@ -340,6 +340,7 @@ def crawl(
                     collection_name=f"{repo_name}_{branch}",
                     verbose=verbose,
                     skip_embed=chunks_only,
+                    scrub_secrets=config.get("scrub_secrets", True),
                 )
                 total_chunks += result.get("chunk_count", 0)
 

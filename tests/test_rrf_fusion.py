@@ -203,9 +203,13 @@ class TestQueryMemoryUsesRRF(unittest.TestCase):
     def test_query_memory_uses_rrf(self):
         import tools.query_memory as qm
 
-        # Set up BM25 test data
+        # Set up BM25 test data under an ISOLATED project root
+        import tempfile
         client_name = "testclient_rrf"
-        mem_dir = Path(qm.PROJECT_ROOT) / "memory" / client_name / "vectors"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp_root = Path(tmp.name)
+        mem_dir = tmp_root / "memory" / client_name / "vectors"
         mem_dir.mkdir(parents=True, exist_ok=True)
 
         chunks = [
@@ -262,14 +266,15 @@ class TestQueryMemoryUsesRRF(unittest.TestCase):
             except ImportError:
                 has_chromadb = False
 
-            if has_chromadb:
-                mock_client_db = MagicMock()
-                mock_client_db.list_collections.return_value = []
-                with patch.object(chromadb, "PersistentClient",
-                                  return_value=mock_client_db):
+            with patch.object(qm, "PROJECT_ROOT", tmp_root):
+                if has_chromadb:
+                    mock_client_db = MagicMock()
+                    mock_client_db.list_collections.return_value = []
+                    with patch.object(chromadb, "PersistentClient",
+                                      return_value=mock_client_db):
+                        results = qm.query_memory(client_name, "deploy audit service")
+                else:
                     results = qm.query_memory(client_name, "deploy audit service")
-            else:
-                results = qm.query_memory(client_name, "deploy audit service")
 
             self.assertGreater(len(results), 0)
             for r in results:
@@ -281,9 +286,6 @@ class TestQueryMemoryUsesRRF(unittest.TestCase):
             qm._bm25_cache.clear()
             qm._chromadb_clients.clear()
             qm._chromadb_collections.clear()
-            cleanup_dir = Path(qm.PROJECT_ROOT) / "memory" / client_name
-            if cleanup_dir.exists():
-                shutil.rmtree(str(cleanup_dir), ignore_errors=True)
 
 
 class TestQueryMemoryChromaFailsGracefully(unittest.TestCase):
@@ -292,8 +294,12 @@ class TestQueryMemoryChromaFailsGracefully(unittest.TestCase):
     def test_query_memory_chroma_fails_gracefully(self):
         import tools.query_memory as qm
 
+        import tempfile
         client_name = "testclient_rrf_chroma_fail"
-        mem_dir = Path(qm.PROJECT_ROOT) / "memory" / client_name / "vectors"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp_root = Path(tmp.name)
+        mem_dir = tmp_root / "memory" / client_name / "vectors"
         mem_dir.mkdir(parents=True, exist_ok=True)
 
         chunks = [
@@ -327,13 +333,14 @@ class TestQueryMemoryChromaFailsGracefully(unittest.TestCase):
             except ImportError:
                 has_chromadb = False
 
-            if has_chromadb:
-                with patch.object(chromadb, "PersistentClient",
-                                  side_effect=Exception("ChromaDB failure")):
+            with patch.object(qm, "PROJECT_ROOT", tmp_root):
+                if has_chromadb:
+                    with patch.object(chromadb, "PersistentClient",
+                                      side_effect=Exception("ChromaDB failure")):
+                        results = qm.query_memory(client_name, "deploy audit")
+                else:
+                    # chromadb not installed — it'll skip to BM25 automatically
                     results = qm.query_memory(client_name, "deploy audit")
-            else:
-                # chromadb not installed — it'll skip to BM25 automatically
-                results = qm.query_memory(client_name, "deploy audit")
 
             # Should still get BM25 results despite ChromaDB failure
             self.assertGreater(len(results), 0)
@@ -342,9 +349,6 @@ class TestQueryMemoryChromaFailsGracefully(unittest.TestCase):
             qm._bm25_cache.clear()
             qm._chromadb_clients.clear()
             qm._chromadb_collections.clear()
-            cleanup_dir = Path(qm.PROJECT_ROOT) / "memory" / client_name
-            if cleanup_dir.exists():
-                shutil.rmtree(str(cleanup_dir), ignore_errors=True)
 
 
 class TestQueryMemoryBM25FailsGracefully(unittest.TestCase):
@@ -405,15 +409,26 @@ class TestQueryMemoryBM25FailsGracefully(unittest.TestCase):
         qm._chromadb_clients.clear()
         qm._chromadb_collections.clear()
 
+        # Isolated project root with the vectors dir present — query_memory
+        # only opens ChromaDB when the client's vectors dir exists (so a
+        # typo'd client never scaffolds a junk dir). A real Chroma-backed
+        # client always has this dir, so create it in the temp root.
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp_root = Path(tmp.name)
+        (tmp_root / "memory" / client_name / "vectors").mkdir(parents=True)
+
         try:
-            with patch.object(chromadb, "PersistentClient",
-                              return_value=mock_client_db):
-                with patch("ingest.fast_embed.get_chromadb_ef", return_value=mock_ef):
-                    with patch("ingest.fast_embed.embed_texts", mock_embed):
-                        with patch.object(qm, '_get_bm25_index',
-                                          return_value=(None, [])):
-                            results = qm.query_memory(
-                                client_name, "deploy audit")
+            with patch.object(qm, "PROJECT_ROOT", tmp_root):
+                with patch.object(chromadb, "PersistentClient",
+                                  return_value=mock_client_db):
+                    with patch("ingest.fast_embed.get_chromadb_ef", return_value=mock_ef):
+                        with patch("ingest.fast_embed.embed_texts", mock_embed):
+                            with patch.object(qm, '_get_bm25_index',
+                                              return_value=(None, [])):
+                                results = qm.query_memory(
+                                    client_name, "deploy audit")
 
             self.assertGreater(len(results), 0)
             self.assertIn("rrf_score", results[0])

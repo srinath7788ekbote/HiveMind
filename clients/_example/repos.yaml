@@ -41,6 +41,14 @@ rotate_keep: 4
 # Set false to store full per-branch collections instead.
 dedup_branches: true
 
+# Secret scrubbing (default: true): secret VALUES (private keys, cloud
+# tokens, plaintext passwords) are redacted from chunk text at ingest so
+# they never enter the JSON chunk files, BM25, or ChromaDB. Key NAMES and
+# secret REFERENCES (${VAR}, Key Vault URIs, secretRef names) are always
+# preserved, so config lineage tracing is unaffected. Set false to index
+# raw file content, or export HIVEMIND_SCRUB_SECRETS=0 to disable globally.
+scrub_secrets: true
+
 repos:
   # ---------------------------------------------------------
   #  CI/CD pipelines (Harness, GitHub Actions, etc.)

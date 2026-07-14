@@ -273,7 +273,8 @@ class TestChunksOnlyMode:
         captured = {}
 
         def fake_embed(repo_path, memory_dir, branch="default",
-                       collection_name=None, verbose=False, skip_embed=False):
+                       collection_name=None, verbose=False, skip_embed=False,
+                       **kwargs):
             captured[branch] = skip_embed
             return {"chunk_count": 0, "file_count": 0, "skipped_files": 0}
 

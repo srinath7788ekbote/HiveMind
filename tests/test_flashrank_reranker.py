@@ -6,8 +6,8 @@ with query_memory() as a second stage after RRF fusion.
 """
 
 import json
-import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -154,7 +154,15 @@ class TestQueryMemoryUsesReranker(unittest.TestCase):
         import tools.query_memory as qm
 
         client_name = "testclient_flashrank"
-        mem_dir = Path(qm.PROJECT_ROOT) / "memory" / client_name / "vectors"
+        # Isolated project root — never touch the real memory/ tree
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp_root = Path(self._tmp.name)
+        self._root_patch = patch.object(qm, "PROJECT_ROOT", tmp_root)
+        self._root_patch.start()
+        self.addCleanup(self._root_patch.stop)
+
+        mem_dir = tmp_root / "memory" / client_name / "vectors"
         mem_dir.mkdir(parents=True, exist_ok=True)
 
         chunks = [
@@ -226,9 +234,6 @@ class TestQueryMemoryUsesReranker(unittest.TestCase):
             qm._bm25_cache.clear()
             qm._chromadb_clients.clear()
             qm._chromadb_collections.clear()
-            cleanup_dir = Path(qm.PROJECT_ROOT) / "memory" / client_name
-            if cleanup_dir.exists():
-                shutil.rmtree(str(cleanup_dir), ignore_errors=True)
 
 
 class TestQueryMemoryFlashRankFailureFallback(unittest.TestCase):
@@ -238,7 +243,15 @@ class TestQueryMemoryFlashRankFailureFallback(unittest.TestCase):
         import tools.query_memory as qm
 
         client_name = "testclient_flashrank_fail"
-        mem_dir = Path(qm.PROJECT_ROOT) / "memory" / client_name / "vectors"
+        # Isolated project root — never touch the real memory/ tree
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        tmp_root = Path(self._tmp.name)
+        self._root_patch = patch.object(qm, "PROJECT_ROOT", tmp_root)
+        self._root_patch.start()
+        self.addCleanup(self._root_patch.stop)
+
+        mem_dir = tmp_root / "memory" / client_name / "vectors"
         mem_dir.mkdir(parents=True, exist_ok=True)
 
         chunks = [
@@ -295,9 +308,6 @@ class TestQueryMemoryFlashRankFailureFallback(unittest.TestCase):
             qm._bm25_cache.clear()
             qm._chromadb_clients.clear()
             qm._chromadb_collections.clear()
-            cleanup_dir = Path(qm.PROJECT_ROOT) / "memory" / client_name
-            if cleanup_dir.exists():
-                shutil.rmtree(str(cleanup_dir), ignore_errors=True)
 
 
 class TestLazyLoaderSingleton(unittest.TestCase):

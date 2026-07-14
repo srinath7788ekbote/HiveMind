@@ -30,59 +30,31 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from tools.query_memory import query_memory
+from sync.repo_resolver import (
+    find_repo_path as _resolve_repo_path,
+    ensure_within_repo,
+    validate_ref,
+    PathTraversalError,
+    InvalidRefError,
+)
 
 
 # ---------------------------------------------------------------------------
-# Repo Resolution (reuses pattern from write_file.py)
+# Repo Resolution (shared logic in sync/repo_resolver.py)
 # ---------------------------------------------------------------------------
 
 def _find_repo_path(client: str, repo_name: str) -> str:
     """
     Find the local path for a repo from clients/<client>/repos.yaml.
 
+    Read path: a single unambiguous fuzzy match is auto-resolved.
+
     Raises:
         FileNotFoundError: If repos.yaml is missing.
         ValueError: If repo is not found in repos.yaml.
     """
-    repos_yaml = PROJECT_ROOT / "clients" / client / "repos.yaml"
-    if not repos_yaml.exists():
-        raise FileNotFoundError(
-            f"Client config not found: {repos_yaml}\n"
-            f"Ensure clients/{client}/repos.yaml exists."
-        )
-
-    with open(repos_yaml, "r", encoding="utf-8") as f:
-        config = yaml.safe_load(f)
-
-    repos = config.get("repos", [])
-    for repo in repos:
-        if repo.get("name") == repo_name:
-            repo_path = repo.get("path", "")
-            if not repo_path:
-                raise ValueError(
-                    f"Repo '{repo_name}' has no path in {repos_yaml}"
-                )
-            return repo_path
-
-    available = [r.get("name", "?") for r in repos]
-
-    # Fuzzy match: check if repo_name is a substring of any repo or vice versa
-    fuzzy = [
-        r.get("name", "")
-        for r in repos
-        if repo_name.lower() in r.get("name", "").lower()
-        or r.get("name", "").lower() in repo_name.lower()
-    ]
-    if len(fuzzy) == 1:
-        match = fuzzy[0]
-        matched_repo = next(r for r in repos if r.get("name") == match)
-        repo_path = matched_repo.get("path", "")
-        if repo_path:
-            return repo_path
-
-    raise ValueError(
-        f"Repo '{repo_name}' not found in {repos_yaml}.\n"
-        f"Available repos: {', '.join(available)}"
+    return _resolve_repo_path(
+        client, repo_name, project_root=PROJECT_ROOT, allow_fuzzy=True
     )
 
 
@@ -154,11 +126,23 @@ def _read_from_disk(repo_path: str, file_path: str, branch: str = None) -> dict:
     """
     Read file content from disk or via git show for a specific branch.
 
+    The file path is containment-checked against the repo root first —
+    traversal (../), absolute, and rooted paths are rejected before any
+    disk or git access.  Branch names are validated so they cannot be
+    interpreted as git options.
+
     Returns dict with keys: content, line_count, size_bytes, source_branch
     """
-    full_path = Path(repo_path) / file_path
+    try:
+        full_path = ensure_within_repo(repo_path, file_path)
+    except PathTraversalError as e:
+        return {"error": f"Path rejected: {e}"}
 
     if branch:
+        try:
+            validate_ref(branch)
+        except InvalidRefError as e:
+            return {"error": f"Branch rejected: {e}"}
         # Try git show <branch>:<file_path> first
         try:
             result = subprocess.run(
