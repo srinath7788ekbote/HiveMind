@@ -32,7 +32,9 @@ help:
 	@echo    make chromadb-all       Populate ChromaDB for all discovered clients
 	@echo    make restamp CLIENT=xxx  Stamp legacy collections in place (no re-embed)
 	@echo    make gc                 Show reclaimable disk space (dry-run)
-	@echo    make gc APPLY=1         Reclaim disk (orphans, stale HTI, VACUUM)
+	@echo    make gc APPLY=1         Reclaim disk (stale collections, orphans, HTI, investigations, VACUUM)
+	@echo    make doctor             Health dashboard (disk, bloat, sync age, nightly task)
+	@echo    make nightly-setup      Register/repair the nightly scheduled task
 	@echo    make status             Show KB status (all clients)
 	@echo    make status CLIENT=xxx  Show KB status (one client)
 	@echo    make test               Run test suite
@@ -315,8 +317,10 @@ chromadb-all:
 	@.venv\Scripts\python scripts\populate_all_chromadb.py
 
 # ── gc ───────────────────────────────────────────────────
-# Reclaim disk: quarantine orphaned Chroma segment dirs, prune stale HTI
-# branches + embed_state files, VACUUM chroma.sqlite3 and hti.sqlite.
+# Reclaim disk: delete stale Chroma collections/chunk files for branches
+# no longer in repos.yaml, quarantine orphaned segment dirs, prune stale
+# HTI branches + embed_state files, archive old investigations, VACUUM
+# chroma.sqlite3 and hti.sqlite. Runs nightly via sync_kb_nightly.bat.
 # Dry-run by default; APPLY=1 to execute.
 gc:
 ifdef CLIENT
@@ -332,6 +336,23 @@ else
 	@.venv\Scripts\python scripts\gc_memory.py
 endif
 endif
+
+# ── doctor ───────────────────────────────────────────────
+# Read-only health dashboard: disk per client, freelist bloat, orphans,
+# stale collections, sync age, BM25 index, nightly task, benchmark score.
+doctor:
+ifdef CLIENT
+	@.venv\Scripts\python scripts\doctor.py --client $(CLIENT)
+else
+	@.venv\Scripts\python scripts\doctor.py
+endif
+
+# ── nightly-setup ────────────────────────────────────────
+# Register (or re-register) the HiveMind-NightlySync scheduled task with
+# wake-from-sleep settings baked in. Idempotent; run once after a machine
+# rebuild. Run elevated once to also enable wake timers on battery.
+nightly-setup:
+	@powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup_nightly_task.ps1
 
 # ── start ────────────────────────────────────────────────
 start:
@@ -465,4 +486,4 @@ endif
 	@echo ============================================
 endif
 
-.PHONY: help setup crawl-all crawl sync full-sync bootstrap-embed chromadb chromadb-all gc restamp status test server add-client docs verify recall save-investigation start stop hti-migrate hti-index hti-status hti-setup benchmark benchmark-v1 benchmark-quick benchmark-report check-freshness rotate-branches rebuild-branches
+.PHONY: help setup crawl-all crawl sync full-sync bootstrap-embed chromadb chromadb-all gc doctor nightly-setup restamp status test server add-client docs verify recall save-investigation start stop hti-migrate hti-index hti-status hti-setup benchmark benchmark-v1 benchmark-quick benchmark-report check-freshness rotate-branches rebuild-branches

@@ -58,6 +58,8 @@ python -m pytest tests/ -q
 python scripts/populate_chromadb.py --verify
 python hivemind_mcp/hivemind_server.py --test
 python scripts/hti_index_all.py --workers 4
+python scripts/doctor.py                # read-only health dashboard (make doctor)
+python scripts/gc_memory.py             # GC dry-run (make gc); --apply needs user approval
 ```
 
 ### Unsafe Commands (require explicit user approval)

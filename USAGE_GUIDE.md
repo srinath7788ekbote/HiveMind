@@ -552,10 +552,45 @@ make sync
 make sync WORKERS=4          # optional: use parallel workers for faster sync
 ```
 
-* Runs automatically at 7am daily via Task Scheduler (using `scripts/sync_kb_scheduled.bat`)
+* Runs automatically at 01:00 daily via the `HiveMind-NightlySync` scheduled task (runs `sync_kb_nightly.bat`: branch rotation → sync → HTI index → memory GC)
 * Shows which repos have changes
 * Re-indexes only changed files (\~2-5 minutes)
 * **Automatically updates HTI index** (incremental, < 30 seconds for unchanged files)
+
+### Nightly task setup (survives a machine rebuild)
+
+The nightly task is registered with one command — re-run it any time, it
+converges on the same definition:
+
+```Shell
+make nightly-setup
+```
+
+This registers `\HiveMind\HiveMind-NightlySync` (daily 01:00, runs
+`sync_kb_nightly.bat`) with the wake-from-sleep settings baked in:
+WakeToRun, StartWhenAvailable, run-on-battery, don't-stop-on-battery, and
+wake timers enabled while on battery. It self-elevates (UAC prompt) because
+replacing the task and the powercfg step need admin. Use
+`-Time 02:30`-style override via
+`powershell -File scripts\setup_nightly_task.ps1 -Time 02:30`.
+
+`scripts/fix_nightly_task.ps1` remains as a minimal elevated repair that
+patches wake settings onto an existing task without re-registering it.
+
+### Health check
+
+```Shell
+make doctor              # all clients
+make doctor CLIENT=dfin  # one client
+```
+
+One read-only command that reports: disk per client, SQLite freelist
+bloat %, orphaned segment dirs, stale collections, last sync age per
+repo/branch, BM25 FTS index state, embedding-model stamp, investigation
+counts, nightly task health (last run/result/WakeToRun), and the latest
+benchmark score. Warnings tell you exactly which command fixes what
+(usually `make gc APPLY=1`). `python scripts/doctor.py --strict` exits 1
+on any warning for scripting.
 
 ### Before investigating an incident
 
@@ -586,7 +621,7 @@ Sync detects new branches on remote and asks if you want to add them. Answer `y`
 
 ### Automatic branch rotation (after a release cut)
 
-The nightly job (`sync_kb_nightly.bat`) runs branch rotation for **every** client before syncing, so a release cut is picked up without manual edits:
+The nightly job (`sync_kb_nightly.bat`) runs branch rotation for **every** client before syncing, so a release cut is picked up without manual edits. After sync + HTI it also runs `make gc`-equivalent cleanup (`scripts/gc_memory.py --apply`), so collections for rotated-out branches that lingered (e.g. a locked DB at rotation time), orphaned segment dirs, stale HTI rows, old investigations, and SQLite freelist bloat are reclaimed automatically over time:
 
 ```Shell
 make rotate-branches                 # all discovered clients (uses per-client rotate_keep)
@@ -810,6 +845,10 @@ make stop               Stop HiveMind background watcher daemon
 make sync               Daily sync — updates KB + HTI (~5 min, or ~2 min with WORKERS=4)
 make sync WORKERS=4     Sync with parallel workers
 make status             Check what's indexed (instant)
+make doctor             Health dashboard (disk, bloat, sync age, nightly task)
+make gc                 Show reclaimable disk (dry-run)
+make gc APPLY=1         Reclaim disk (stale collections, orphans, VACUUM)
+make nightly-setup      Register/repair the nightly scheduled task
 make test               Run test suite
 make verify             Run tests + KB status + ChromaDB + HTI check
 make crawl-all          Re-index all clients (slow) + HTI
