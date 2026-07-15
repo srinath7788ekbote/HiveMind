@@ -378,6 +378,51 @@ def _get_overlay_manifest(vectors_path: str, col_name: str) -> tuple[dict | None
     return manifest, rebuilt
 
 
+# ---------------------------------------------------------------------------
+# Cross-branch content dedup
+# ---------------------------------------------------------------------------
+# An all-branch query (branch=None) fans out over every branch collection, so
+# a file that is unchanged across branches comes back once PER branch. Those
+# copies carry different chunk_ids (the id hashes in the branch name), so RRF
+# never collapses them — one unchanged file can occupy every top-k slot and
+# starve out other, more relevant files. Collapsing exact-content duplicates
+# is pure redundancy removal (same text = same information), so it never costs
+# recall, and it is client-agnostic: it keys on content, not on any client's
+# branch names. For a branch-specific query there are no cross-branch copies,
+# so this is a no-op there.
+
+# Over-fetch factor for the keyword lane: a single file's branch-copies can
+# fill the raw top-N, so pull a wider net before dedup + cut.
+DEDUP_OVERFETCH = 5
+
+
+def _dedup_by_content(results: list[dict], limit: int | None = None) -> list[dict]:
+    """Collapse results with identical (repo, file_path, text).
+
+    Input must be sorted best-first so the surviving representative is the
+    highest-ranked copy. The branches the duplicates came from are recorded
+    on ``also_in_branches`` for citation transparency. When *limit* is given,
+    returns at most that many DISTINCT results.
+    """
+    seen: dict[tuple, dict] = {}
+    out: list[dict] = []
+    for r in results:
+        key = (r.get("repo", ""), r.get("file_path", ""), r.get("text", ""))
+        rep = seen.get(key)
+        if rep is not None:
+            br = r.get("branch")
+            if br and br != rep.get("branch"):
+                others = rep.setdefault("also_in_branches", [])
+                if br not in others:
+                    others.append(br)
+            continue
+        seen[key] = r
+        out.append(r)
+        if limit is not None and len(out) >= limit:
+            break
+    return out
+
+
 def _retrieve_fused_candidates(
     client: str,
     query: str,
@@ -557,9 +602,11 @@ def _retrieve_fused_candidates(
 
                 all_results = own_results + base_results
 
-                # Sort by relevance and keep top-20 for RRF fusion
+                # Sort by relevance, collapse cross-branch duplicate content
+                # (frees slots a single unchanged file would otherwise take
+                # once per branch), then keep top-20 for RRF fusion.
                 all_results.sort(key=lambda r: r["relevance_pct"], reverse=True)
-                chroma_results = all_results[:20]
+                chroma_results = _dedup_by_content(all_results, limit=20)
         except Exception:
             chroma_results = []
 
@@ -575,15 +622,17 @@ def _retrieve_fused_candidates(
     fts_results = None
     try:
         from ingest.bm25_fts import search_fts
+        # Over-fetch: a file's branch-copies can fill the raw top-20, so pull
+        # a wider net and collapse duplicate content down to a distinct top-20.
         fts_results = search_fts(
             mem_dir / "vectors", query,
-            branch=branch, filter_type=filter_type, limit=20,
+            branch=branch, filter_type=filter_type, limit=20 * DEDUP_OVERFETCH,
         )
     except Exception:
         fts_results = None
 
     if fts_results is not None:
-        bm25_results = fts_results
+        bm25_results = _dedup_by_content(fts_results, limit=20)
         bm25 = None  # FTS answered — skip the in-RAM fallback entirely
     else:
         bm25, all_chunks = _get_bm25_index(mem_dir / "vectors")
@@ -605,7 +654,9 @@ def _retrieve_fused_candidates(
 
         if scored:
             scored.sort(key=lambda x: x[0], reverse=True)
-            scored = scored[:20]  # Keep top-20 for RRF fusion
+            # Over-fetch, then collapse cross-branch duplicate content below
+            # so a distinct top-20 survives (same rationale as the FTS lane).
+            scored = scored[:20 * DEDUP_OVERFETCH]
 
             max_score = scored[0][0]
             for score, idx in scored:
@@ -628,12 +679,17 @@ def _retrieve_fused_candidates(
                     "line_start": int(ls) if ls is not None else None,
                     "source_citation": f"[Source: {fp} | repo: {rp} | branch: {br} | relevance: {rel_pct}%]",
                 })
+        bm25_results = _dedup_by_content(bm25_results, limit=20)
 
     # ------------------------------------------------------------------
     # Phase 3: Reciprocal Rank Fusion
     # ------------------------------------------------------------------
     if chroma_results and bm25_results:
         fused = _reciprocal_rank_fusion([chroma_results, bm25_results])
+        # The two lanes may keep different branch representatives of the same
+        # file (distinct chunk_ids), so RRF can still surface both — collapse
+        # any that slipped through before handing candidates to the reranker.
+        fused = _dedup_by_content(fused)
         # Keep top-N for reranker input (more candidates = better reranking)
         return fused[:n_candidates]
     elif chroma_results:

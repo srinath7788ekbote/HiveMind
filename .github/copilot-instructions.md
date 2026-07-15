@@ -1221,6 +1221,18 @@ Result fields:
 - `flashrank_score`: cross-encoder relevance (most important — true query-document relevance)
 - `retrieval_quality`: confidence gate derived from `flashrank_score`
 - `retrieval_method`: `hybrid_rrf_reranked` (normal) or `hybrid_rrf_no_rerank` (FlashRank unavailable)
+- `also_in_branches`: present when the hit's exact content is shared by other branches (see dedup below)
+
+**Cross-branch content dedup**: an all-branch query (no `branch` given) fans
+out over every branch collection, so a file unchanged across branches returns
+once per branch with distinct chunk ids that RRF cannot collapse. Without
+dedup, one unchanged file can fill every top-k slot and starve out more
+relevant files. Each lane over-fetches and collapses exact-content duplicates
+(same `repo`+`file_path`+text) to one best-ranked representative, and the
+fused list is deduped again. This is redundancy removal (identical text =
+identical information, no recall cost) keyed on content — client-agnostic, no
+branch-name assumptions. Distinct chunks of the same file are kept; a
+branch-specific query is unaffected.
 
 **Confidence gates (`retrieval_quality`)** — calibrated on the default
 reranker's sigmoid scores; thresholds env-tunable via
