@@ -41,9 +41,9 @@ JSON files into RAM.
 
 Usage:
     python scripts/populate_chromadb.py                     # all clients
-    python scripts/populate_chromadb.py --client dfin        # one client
+    python scripts/populate_chromadb.py --client acme        # one client
     python scripts/populate_chromadb.py --verify             # check all
-    python scripts/populate_chromadb.py --client dfin --verify
+    python scripts/populate_chromadb.py --client acme --verify
     python scripts/populate_chromadb.py --dry-run            # estimate only
     python scripts/populate_chromadb.py --batch-size 200 --sleep 10
     python scripts/populate_chromadb.py --no-delta           # full embedding
@@ -1075,19 +1075,31 @@ def restamp(client: str, collections: list[str] | None = None,
 # ---------------------------------------------------------------------------
 
 
-def verify(client: str, project_root: Path | None = None) -> dict:
-    """Check collection status without embedding anything. Returns summary dict."""
+def verify(client: str, project_root: Path | None = None, quiet: bool = False) -> dict:
+    """Check collection status without embedding anything. Returns summary dict.
+
+    quiet: suppress the per-collection table and prose (still returns the
+    same summary dict, now including `missing`/`incomplete` counts) -- used
+    by scripts/doctor.py to fold embedding-completeness into its health
+    check without dumping every collection's row into the dashboard.
+    """
+    def _p(*args, **kwargs):
+        if not quiet:
+            print(*args, **kwargs)
+
     root = project_root or PROJECT_ROOT
     vectors_dir = root / "memory" / client / "vectors"
     if not vectors_dir.exists():
-        print(f"  No vectors directory found at {vectors_dir}")
-        return {"client": client, "total_json": 0, "total_chroma": 0, "collections": 0}
+        _p(f"  No vectors directory found at {vectors_dir}")
+        return {"client": client, "total_json": 0, "total_chroma": 0, "collections": 0,
+                "missing": 0, "incomplete": 0, "stale_overlays": 0}
 
     valid = _get_valid_collections(client, root)
     json_files = _load_json_files(vectors_dir, valid)
     if not json_files:
-        print("  No JSON vector files found.")
-        return {"client": client, "total_json": 0, "total_chroma": 0, "collections": 0}
+        _p("  No JSON vector files found.")
+        return {"client": client, "total_json": 0, "total_chroma": 0, "collections": 0,
+                "missing": 0, "incomplete": 0, "stale_overlays": 0}
 
     import chromadb
     from ingest.overlay_manifest import load_manifest
@@ -1098,8 +1110,8 @@ def verify(client: str, project_root: Path | None = None) -> dict:
         for c in db.list_collections()
     }
 
-    print(f"\n{'Collection':<55} {'JSON chunks':>12} {'ChromaDB':>10} {'Status':>12}")
-    print("-" * 95)
+    _p(f"\n{'Collection':<55} {'JSON chunks':>12} {'ChromaDB':>10} {'Status':>12}")
+    _p("-" * 95)
 
     total_json = 0
     total_chroma = 0
@@ -1152,27 +1164,29 @@ def verify(client: str, project_root: Path | None = None) -> dict:
             status = "[X] MISSING"
             missing += 1
 
-        print(f"  {col_name:<53} {json_count:>12,} {chroma_count:>10,} {status:>12}")
+        _p(f"  {col_name:<53} {json_count:>12,} {chroma_count:>10,} {status:>12}")
 
-    print("-" * 95)
-    print(f"  {'TOTAL':<53} {total_json:>12,} {total_chroma:>10,}")
-    print(f"\n  Collections: {len(json_files)} total, "
-          f"{len(json_files) - missing - incomplete - stale} complete, "
-          f"{incomplete} incomplete, {missing} missing"
-          + (f", {stale} stale overlay(s)" if stale else ""))
+    _p("-" * 95)
+    _p(f"  {'TOTAL':<53} {total_json:>12,} {total_chroma:>10,}")
+    _p(f"\n  Collections: {len(json_files)} total, "
+       f"{len(json_files) - missing - incomplete - stale} complete, "
+       f"{incomplete} incomplete, {missing} missing"
+       + (f", {stale} stale overlay(s)" if stale else ""))
     for note in overlay_notes:
-        print(f"  {note}")
+        _p(f"  {note}")
 
     if missing == 0 and incomplete == 0 and stale == 0:
-        print("\n  All collections are fully populated. [OK]")
+        _p("\n  All collections are fully populated. [OK]")
     else:
-        print(f"\n  Run without --verify to populate {missing + incomplete + stale} collection(s).")
+        _p(f"\n  Run without --verify to populate {missing + incomplete + stale} collection(s).")
 
     return {
         "client": client,
         "total_json": total_json,
         "total_chroma": total_chroma,
         "collections": len(json_files),
+        "missing": missing,
+        "incomplete": incomplete,
         "stale_overlays": stale,
     }
 
@@ -1520,10 +1534,16 @@ def run_all_populate(
     dry_run: bool = False,
     delta: bool = True,
     dedup_branches: bool | None = None,
+    collections: list[str] | None = None,
     project_root: Path | None = None,
     contextual: bool | None = None,
 ):
-    """Populate ChromaDB for all given clients."""
+    """Populate ChromaDB for all given clients.
+
+    collections: when given, only these '{repo}_{branch}' collections are
+    processed for each client (the rest are left untouched) -- lets a
+    targeted repair run avoid rescanning the whole corpus.
+    """
     multi = len(clients) > 1
     if multi:
         print("=" * 60)
@@ -1547,6 +1567,7 @@ def run_all_populate(
             dry_run=dry_run,
             delta=delta,
             dedup_branches=dedup_branches,
+            collections=collections,
             project_root=project_root,
             contextual=contextual,
         )
@@ -1617,8 +1638,9 @@ def main():
                              "collections IN PLACE (no re-embedding) so legacy "
                              "collections can be used as delta/overlay sources")
     parser.add_argument("--collections", nargs="+", default=None,
-                        help="Limit --restamp to these collection names "
-                             "(default: all collections for the client)")
+                        help="Limit to these '{repo}_{branch}' collection names "
+                             "(applies to --restamp and to a normal populate run; "
+                             "default: all collections for the client)")
     parser.add_argument("--dry-run", action="store_true",
                         help="Show estimated time and exit without embedding")
     parser.add_argument("--no-delta", action="store_true",
@@ -1665,6 +1687,7 @@ def main():
             dry_run=args.dry_run,
             delta=not args.no_delta,
             dedup_branches=args.dedup_branches,
+            collections=args.collections,
             project_root=PROJECT_ROOT,
             contextual=args.contextual,
         )

@@ -31,20 +31,20 @@ class TestGetEntity(HiveMindTestCase):
         super().setUp()
         self.create_test_graph_db(
             nodes=[
-                ("pipeline:deploy_audit", "pipeline", "pipelines/deploy_audit.yaml", "dfin-harness-pipelines"),
-                ("audit_service", "service", ".harness/services/audit_service.yaml", "dfin-harness-pipelines"),
-                ("template:rollout_k8s", "template", "templates/rollout_k8s.yaml", "dfin-harness-pipelines"),
+                ("pipeline:deploy_audit", "pipeline", "pipelines/deploy_audit.yaml", "acme-harness-pipelines"),
+                ("audit_service", "service", ".harness/services/audit_service.yaml", "acme-harness-pipelines"),
+                ("template:rollout_k8s", "template", "templates/rollout_k8s.yaml", "acme-harness-pipelines"),
                 ("kv_secret:automation-dev-dbauditservice", "secret", "layer_01_keyvaults/main.tf", "Eastwood-terraform"),
-                ("env:dev", "environment", ".harness/environments/dev.yaml", "dfin-harness-pipelines"),
-                ("env:prod", "environment", ".harness/environments/prod.yaml", "dfin-harness-pipelines"),
+                ("env:dev", "environment", ".harness/environments/dev.yaml", "acme-harness-pipelines"),
+                ("env:prod", "environment", ".harness/environments/prod.yaml", "acme-harness-pipelines"),
             ],
             edges=[
-                ("pipeline:deploy_audit", "audit_service", "USES_SERVICE", "pipelines/deploy_audit.yaml", "dfin-harness-pipelines", "main"),
-                ("pipeline:deploy_audit", "template:rollout_k8s", "CALLS_TEMPLATE", "pipelines/deploy_audit.yaml", "dfin-harness-pipelines", "main"),
-                ("pipeline:deploy_audit", "env:dev", "TARGETS_INFRA", "pipelines/deploy_audit.yaml", "dfin-harness-pipelines", "main"),
-                ("pipeline:deploy_audit", "env:prod", "TARGETS_INFRA", "pipelines/deploy_audit.yaml", "dfin-harness-pipelines", "main"),
+                ("pipeline:deploy_audit", "audit_service", "USES_SERVICE", "pipelines/deploy_audit.yaml", "acme-harness-pipelines", "main"),
+                ("pipeline:deploy_audit", "template:rollout_k8s", "CALLS_TEMPLATE", "pipelines/deploy_audit.yaml", "acme-harness-pipelines", "main"),
+                ("pipeline:deploy_audit", "env:dev", "TARGETS_INFRA", "pipelines/deploy_audit.yaml", "acme-harness-pipelines", "main"),
+                ("pipeline:deploy_audit", "env:prod", "TARGETS_INFRA", "pipelines/deploy_audit.yaml", "acme-harness-pipelines", "main"),
                 ("audit_service", "kv_secret:automation-dev-dbauditservice", "MOUNTS_SECRET", "charts/audit-service/templates/deployment.yaml", "Eastwood-helm", "main"),
-                ("pipeline:deploy_audit", "env:dev", "TARGETS_INFRA", "pipelines/deploy_audit.yaml", "dfin-harness-pipelines", "develop"),
+                ("pipeline:deploy_audit", "env:dev", "TARGETS_INFRA", "pipelines/deploy_audit.yaml", "acme-harness-pipelines", "develop"),
             ],
         )
 
@@ -75,7 +75,7 @@ class TestGetEntity(HiveMindTestCase):
 
     def test_exact_match_returns_repo(self):
         result = self._get("audit_service")
-        self.assertEqual(result["entity"]["repo"], "dfin-harness-pipelines")
+        self.assertEqual(result["entity"]["repo"], "acme-harness-pipelines")
 
     # --- Outbound edges ---
 

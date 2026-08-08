@@ -32,14 +32,14 @@ class TestSearchFilesListFormat(HiveMindTestCase):
         super().setUp()
         # Real-world format: entities.json is a flat JSON array
         self.entities = [
-            {"name": "pipeline", "type": "pipeline", "file": "pipelines/deploy_audit.yaml", "repo": "dfin-harness-pipelines", "branch": "main"},
-            {"name": "pipeline", "type": "pipeline", "file": "pipelines/deploy_payment.yaml", "repo": "dfin-harness-pipelines", "branch": "main"},
+            {"name": "pipeline", "type": "pipeline", "file": "pipelines/deploy_audit.yaml", "repo": "acme-harness-pipelines", "branch": "main"},
+            {"name": "pipeline", "type": "pipeline", "file": "pipelines/deploy_payment.yaml", "repo": "acme-harness-pipelines", "branch": "main"},
             {"name": "terraform", "type": "terraform", "file": "layer_01_keyvaults/main.tf", "repo": "Eastwood-terraform", "branch": "main"},
             {"name": "terraform", "type": "terraform", "file": "layer_02_aks/main.tf", "repo": "Eastwood-terraform", "branch": "develop"},
             {"name": "helm_values", "type": "helm_values", "file": "charts/audit-service/values.yaml", "repo": "Eastwood-helm", "branch": "main"},
-            {"name": "template", "type": "template", "file": "templates/rollout_k8s.yaml", "repo": "dfin-harness-pipelines", "branch": "main"},
-            {"name": "harness_svc", "type": "harness_svc", "file": ".harness/services/audit_service.yaml", "repo": "dfin-harness-pipelines", "branch": "main"},
-            {"name": "readme", "type": "readme", "file": "README.md", "repo": "dfin-harness-pipelines", "branch": "main"},
+            {"name": "template", "type": "template", "file": "templates/rollout_k8s.yaml", "repo": "acme-harness-pipelines", "branch": "main"},
+            {"name": "harness_svc", "type": "harness_svc", "file": ".harness/services/audit_service.yaml", "repo": "acme-harness-pipelines", "branch": "main"},
+            {"name": "readme", "type": "readme", "file": "README.md", "repo": "acme-harness-pipelines", "branch": "main"},
         ]
         entities_path = self.memory_dir / "entities.json"
         with open(entities_path, "w", encoding="utf-8") as f:
@@ -91,7 +91,7 @@ class TestSearchFilesListFormat(HiveMindTestCase):
         self.assertEqual(len(results_lower), len(results_upper))
 
     def test_combined_filters(self):
-        results = self._search(file_type="pipeline", repo="dfin-harness-pipelines", branch="main")
+        results = self._search(file_type="pipeline", repo="acme-harness-pipelines", branch="main")
         self.assertEqual(len(results), 2)
 
     def test_combined_filters_no_match(self):
@@ -122,7 +122,7 @@ class TestSearchFilesDictFormat(HiveMindTestCase):
         super().setUp()
         entities_dict = {
             "files": [
-                {"path": "pipelines/deploy_audit.yaml", "type": "pipeline", "repo": "dfin-harness-pipelines", "branch": "main"},
+                {"path": "pipelines/deploy_audit.yaml", "type": "pipeline", "repo": "acme-harness-pipelines", "branch": "main"},
                 {"path": "layer_01_keyvaults/main.tf", "type": "terraform", "repo": "Eastwood-terraform", "branch": "main"},
             ],
             "secrets": [],

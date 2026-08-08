@@ -8,8 +8,8 @@ Traces the complete lifecycle of a secret:
   4. Which services consume it
 
 Usage:
-    python tools/get_secret_flow.py --client dfin --secret "automation-dev-dbauditservice"
-    python tools/get_secret_flow.py --client dfin --secret "dbauditservice" --branch develop
+    python tools/get_secret_flow.py --client acme --secret "automation-dev-dbauditservice"
+    python tools/get_secret_flow.py --client acme --secret "dbauditservice" --branch develop
 """
 
 import argparse
@@ -20,6 +20,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 
 def get_secret_flow(client: str, secret: str, branch: str = None) -> dict:

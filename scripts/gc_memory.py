@@ -32,7 +32,7 @@ Runs nightly via sync_kb_nightly.bat (after rotation + sync + HTI).
 
 Usage:
     python scripts/gc_memory.py                    # dry-run, all clients
-    python scripts/gc_memory.py --client dfin      # dry-run, one client
+    python scripts/gc_memory.py --client acme      # dry-run, one client
     python scripts/gc_memory.py --apply            # execute, all clients
 """
 

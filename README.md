@@ -195,7 +195,7 @@ All 21 tools are exposed via the MCP server and callable from both Copilot Chat 
 
 ```Shell
 make sync                    # sync all clients (runs at 7am via Task Scheduler)
-make sync CLIENT=dfin        # sync one client manually
+make sync CLIENT=acme        # sync one client manually
 make status                  # check what's indexed
 ```
 
@@ -334,6 +334,8 @@ HiveMind/
 | `make hti-index WORKERS=4`     | Index HTI with parallel workers                            |
 | `make hti-status`              | Show HTI index status                                      |
 | `make hti-migrate CLIENT=xxx`  | Run HTI schema migration                                   |
+
+For the source-pinned 40-question ACME and 40-question ACME_AI benchmark with blind Copilot answering, independent Copilot judging, and deterministic local scoring, follow [benchmarks/STRICT_BENCHMARK_GUIDE.md](benchmarks/STRICT_BENCHMARK_GUIDE.md).
 
 ***
 

@@ -158,7 +158,7 @@ through team-lead. Use this for focused, scoped questions:
 ### Delegation format:
 When invoking a subagent, pass a focused task description:
 "Check Terraform ownership of AKS cluster referenced in
-dfin-harness/pipelines/deploy-prod.yaml:L42. Report: which layer
+acme-harness/pipelines/deploy-prod.yaml:L42. Report: which layer
 owns it, current state, and any recent changes."
 
 Do NOT pass your entire investigation context. The subagent gets
@@ -695,8 +695,8 @@ Flag this explicitly whenever found.
 
 When examining pipelines, always note the template version being used:
 - rollout template: e.g., `rollout v0.0.3`
-- CI template: e.g., `ci_sledgehammer_java_service v0.1.1`
-- Versioning template: e.g., `sledgehammer_versioning v0.2.6`
+- CI template: e.g., `ci_acme_java_service v0.1.1`
+- Versioning template: e.g., `acme_versioning v0.2.6`
 
 Version mismatches across services are worth flagging as drift.
 

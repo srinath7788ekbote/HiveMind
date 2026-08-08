@@ -237,9 +237,9 @@ AFTER your investigation:
 
 ---
 
-## Standard DFIN Secret Chain (mandatory verification)
+## Standard ACME Secret Chain (mandatory verification)
 
-The standard DFIN secret chain ALWAYS follows this 4-link pattern:
+The standard ACME secret chain ALWAYS follows this 4-link pattern:
 
 1. **Azure KeyVault** — secret stored in KV
 2. **Terraform data source** — `data.azurerm_key_vault_secret` in `layer_5/data_instance_keyvault.tf`
@@ -256,7 +256,7 @@ When tracing ANY secret, verify ALL 4 links explicitly.
 ## Shared Managed Identity Awareness
 
 Always check if services share managed identities.
-Known sharing groups in DFIN:
+Known sharing groups in ACME:
 - **content-processor identity** is used by:
   - action-processor
   - service-operations

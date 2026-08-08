@@ -7,13 +7,13 @@ it discovers all clients from the clients/ directory.
 
 Usage:
     python scripts/sync_kb.py                          # sync all clients
-    python scripts/sync_kb.py --client dfin            # sync one client
+    python scripts/sync_kb.py --client acme            # sync one client
     python scripts/sync_kb.py --status                 # show status (all)
-    python scripts/sync_kb.py --client dfin --status   # show status (one)
+    python scripts/sync_kb.py --client acme --status   # show status (one)
     python scripts/sync_kb.py --force                  # force re-index all
-    python scripts/sync_kb.py --client dfin --force    # force re-index one
-    python scripts/sync_kb.py --client dfin --repo dfin-harness-pipelines
-    python scripts/sync_kb.py --client dfin --repo X --branch main
+    python scripts/sync_kb.py --client acme --force    # force re-index one
+    python scripts/sync_kb.py --client acme --repo acme-harness-pipelines
+    python scripts/sync_kb.py --client acme --repo X --branch main
     python scripts/sync_kb.py --auto-yes               # no prompts (cron)
     python scripts/sync_kb.py --workers 3              # parallel with 3 workers
 """
@@ -465,7 +465,7 @@ def check_and_sync_if_stale(
     and runs git ls-remote).  Only runs sync if stale branches found.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         repos: Optional list of specific repo names to check.
         branches: Optional list of specific branch names to check.
         auto_sync: If True, automatically sync stale branches.

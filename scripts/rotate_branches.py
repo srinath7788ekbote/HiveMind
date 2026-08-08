@@ -11,11 +11,11 @@ The number of release branches to keep is resolved per client:
   3. DEFAULT_KEEP.
 
 Usage:
-    python scripts/rotate_branches.py --client dfin            # keep from config
-    python scripts/rotate_branches.py --client dfin --keep 4
-    python scripts/rotate_branches.py --client dfin --cleanup
-    python scripts/rotate_branches.py --client dfin --dry-run
-    python scripts/rotate_branches.py --client dfin --repo dfin-harness-pipelines
+    python scripts/rotate_branches.py --client acme            # keep from config
+    python scripts/rotate_branches.py --client acme --keep 4
+    python scripts/rotate_branches.py --client acme --cleanup
+    python scripts/rotate_branches.py --client acme --dry-run
+    python scripts/rotate_branches.py --client acme --repo acme-harness-pipelines
     python scripts/rotate_branches.py --all-clients --cleanup  # every discovered client
 """
 
@@ -497,7 +497,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Automatic branch rotation for HiveMind KB",
     )
-    parser.add_argument("--client", default=None, help="Client name (e.g., dfin)")
+    parser.add_argument("--client", default=None, help="Client name (e.g., acme)")
     parser.add_argument("--all-clients", action="store_true",
                         help="Rotate every discovered client (auto-detects new ones)")
     parser.add_argument("--keep", type=int, default=None,

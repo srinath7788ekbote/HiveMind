@@ -5,8 +5,8 @@ Background process that periodically syncs repos.
 Runs as a long-lived process started by start_hivemind.bat.
 
 Usage:
-    python sync/watch_repos.py --client dfin --config clients/dfin/repos.yaml
-    python sync/watch_repos.py --client dfin --config clients/dfin/repos.yaml --interval 300
+    python sync/watch_repos.py --client acme --config clients/acme/repos.yaml
+    python sync/watch_repos.py --client acme --config clients/acme/repos.yaml --interval 300
 """
 
 import argparse

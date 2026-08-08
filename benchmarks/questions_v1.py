@@ -129,7 +129,7 @@ BENCHMARK_QUESTIONS = [
                 "tool": "hti_get_skeleton",
                 "args": {
                     "client": "$CLIENT",
-                    "repo": "newAd_Artifacts",
+                    "repo": "acme-artifacts",
                     "file_path": "presentation-service",
                     "file_type": "helm",
                 },
@@ -252,7 +252,7 @@ BENCHMARK_QUESTIONS = [
                 "tool": "hti_get_skeleton",
                 "args": {
                     "client": "$CLIENT",
-                    "repo": "newAd_Artifacts",
+                    "repo": "acme-artifacts",
                     "file_path": "tagging-service",
                 },
             },
@@ -483,13 +483,13 @@ BENCHMARK_QUESTIONS = [
     {
         "id": "B7",
         "category": "B_Broad_Search",
-        "question": "Which pipelines use the sledgehammer versioning template?",
+        "question": "Which pipelines use the acme-platform versioning template?",
         "tool_calls": [
             {
                 "tool": "query_memory",
                 "args": {
                     "client": "$CLIENT",
-                    "query": "sledgehammer versioning template pipeline",
+                    "query": "acme-platform versioning template pipeline",
                     "top_k": 10,
                 },
             },
@@ -499,7 +499,7 @@ BENCHMARK_QUESTIONS = [
             {"type": "no_error"},
             {"type": "has_results"},
             {"type": "content_any", "patterns": [
-                "sledgehammer", "versioning", "template",
+                "acme-platform", "versioning", "template",
             ]},
         ],
     },
@@ -739,7 +739,7 @@ BENCHMARK_QUESTIONS = [
                 "tool": "diff_branches",
                 "args": {
                     "client": "$CLIENT",
-                    "repo": "dfin-harness-pipelines",
+                    "repo": "$REPO",
                     "base": "release_26_2",
                     "compare": "release_26_3",
                 },
@@ -862,7 +862,7 @@ BENCHMARK_QUESTIONS = [
                 "tool": "impact_analysis",
                 "args": {
                     "client": "$CLIENT",
-                    "entity": "newAd_Artifacts",
+                    "entity": "acme-artifacts",
                     "depth": 3,
                 },
             },
@@ -870,7 +870,7 @@ BENCHMARK_QUESTIONS = [
                 "tool": "query_memory",
                 "args": {
                     "client": "$CLIENT",
-                    "query": "newAd_Artifacts Helm chart values dependency",
+                    "query": "acme-artifacts Helm chart values dependency",
                     "top_k": 10,
                 },
             },

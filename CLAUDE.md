@@ -19,7 +19,7 @@ BM25 is served from a persisted SQLite FTS5 index (`memory/<client>/vectors/bm25
 
 **Contextual embedding prefixes** (per-client `contextual_embeddings: true` in `repos.yaml`, or `--contextual`/`--no-contextual` on `populate_chromadb.py`; default OFF): chunks are embedded as `<templated situating context>\n\n<chunk text>` (Anthropic Contextual Retrieval, LLM-free — the context is templated from structural chunk metadata by `ingest/context_prefix.py`). Stored documents, JSON files, and BM25 stay plain, and queries embed without a prefix. Enabling it suffixes the embedding-model stamp with `+ctx1`, which triggers a one-time full re-embed of that client on the next populate — plan an overnight run before flipping it.
 
-**Branch overlay dedup** (per-client `dedup_branches: true` in `repos.yaml` — enabled for dfin + dfin_gail_ai and defaulted on by the add-client wizard and `_example` template; CLI override `--dedup-branches` / `--no-dedup-branches` on `populate_chromadb.py`): non-default branch collections store only chunks from files that diverge from the default-branch collection. The flag is honored automatically by **every** populate-based path — `make chromadb`, `make rebuild-branches` (step 3), `make crawl`, `make sync`/`full-sync` — so overlay is the default behavior, not a separate pass. A sidecar manifest (`memory/<client>/vectors/<repo>_<branch>.manifest.json`) marks the collection as an overlay. At query time a branch query transparently merges overlay + base: shadowed files come from the overlay only, shared files from the base. Base-served hits carry `inherited_from: "<base branch>"` and their citation reads `branch: <branch> (shared with <base branch>)`. BM25 and the JSON chunk files stay full per branch — only ChromaDB storage is deduplicated. Manifest presence (not the flag) drives the read path; collections without manifests behave exactly as before.
+**Branch overlay dedup** (per-client `dedup_branches: true` in `repos.yaml` — enabled for acme + acme_ai and defaulted on by the add-client wizard and `_example` template; CLI override `--dedup-branches` / `--no-dedup-branches` on `populate_chromadb.py`): non-default branch collections store only chunks from files that diverge from the default-branch collection. The flag is honored automatically by **every** populate-based path — `make chromadb`, `make rebuild-branches` (step 3), `make crawl`, `make sync`/`full-sync` — so overlay is the default behavior, not a separate pass. A sidecar manifest (`memory/<client>/vectors/<repo>_<branch>.manifest.json`) marks the collection as an overlay. At query time a branch query transparently merges overlay + base: shadowed files come from the overlay only, shared files from the base. Base-served hits carry `inherited_from: "<base branch>"` and their citation reads `branch: <branch> (shared with <base branch>)`. BM25 and the JSON chunk files stay full per branch — only ChromaDB storage is deduplicated. Manifest presence (not the flag) drives the read path; collections without manifests behave exactly as before.
 
 ### Structural Chunking
 
@@ -211,7 +211,7 @@ Hawkeye is integrated as a subprocess MCP server via `hivemind_mcp/hawkeye_bridg
 - User wants Terraform plan summary → `hivemind_hawkeye_parse_terraform_plan`
 - User wants failure patterns → `hivemind_hawkeye_get_failure_pattern`
 
-**Configuration:** Hawkeye credentials are stored in `~/.hawkeye/profiles.json` (configured via `make connect` in the Hawkeye project). The bridge uses Hawkeye's own venv at `C:\Users\sekbote\Documents\Hawkeye\.venv\`.
+**Configuration:** Hawkeye credentials are stored in `~/.hawkeye/profiles.json` (configured via `make connect` in the Hawkeye project). The bridge uses Hawkeye's own venv at `<hawkeye-root>/.venv/`, where `<hawkeye-root>` defaults to `~/Documents/Hawkeye` and is overridable via the `HAWKEYE_ROOT` env var.
 
 ***
 
@@ -239,7 +239,7 @@ Sherlock is integrated as a subprocess MCP server via `hivemind_mcp/sherlock_bri
 - Custom NRQL queries → `hivemind_sherlock_run_nrql_query`
 - Service dependency mapping → `hivemind_sherlock_get_service_dependencies`
 
-**Configuration:** Sherlock credentials are stored in keychain profiles (configured via `connect_account` or `.env` auto-connect). The bridge uses Sherlock's own venv at `C:\Users\sekbote\Documents\sherlock\.venv\`.
+**Configuration:** Sherlock credentials are stored in keychain profiles (configured via `connect_account` or `.env` auto-connect). The bridge uses Sherlock's own venv at `<sherlock-root>/.venv/`, where `<sherlock-root>` defaults to `~/Documents/sherlock` and is overridable via the `SHERLOCK_ROOT` env var.
 
 ***
 

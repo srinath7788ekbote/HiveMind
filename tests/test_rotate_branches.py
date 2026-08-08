@@ -28,9 +28,9 @@ from scripts.rotate_branches import (
 # ---------------------------------------------------------------------------
 
 SAMPLE_YAML = textwrap.dedent("""\
-    # DFIN Client Repository Configuration
-    client_name: dfin
-    display_name: "DFIN (Donnelley Financial)"
+    # ACME Client Repository Configuration
+    client_name: acme
+    display_name: "ACME (Donnelley Financial)"
 
     # Shared branch list
     shared_branches:
@@ -41,8 +41,8 @@ SAMPLE_YAML = textwrap.dedent("""\
       - release_26_6
 
     repos:
-      - name: dfin-harness-pipelines
-        path: "C:\\\\fake\\\\dfin-harness-pipelines"
+      - name: acme-harness-pipelines
+        path: "C:\\\\fake\\\\acme-harness-pipelines"
         type: cicd
         description: "Harness pipelines"
 
@@ -204,15 +204,15 @@ class TestCleanupDeletesStaleData:
         vectors = mem / "vectors"
 
         repos = [
-            {"name": "dfin-harness-pipelines"},
+            {"name": "acme-harness-pipelines"},
             {"name": "sh-settings"},
         ]
         branch = "release_26_3"
 
         # Seed sync_state.json
         sync_state = {
-            "dfin-harness-pipelines/release_26_3": {"commit": "abc"},
-            "dfin-harness-pipelines/main": {"commit": "def"},
+            "acme-harness-pipelines/release_26_3": {"commit": "abc"},
+            "acme-harness-pipelines/main": {"commit": "def"},
             "sh-settings/release_26_3": {"commit": "ghi"},
         }
         (mem / "sync_state.json").write_text(json.dumps(sync_state))
@@ -229,8 +229,8 @@ class TestCleanupDeletesStaleData:
 
         # Seed branch_index.json
         bi = {
-            f"dfin-harness-pipelines/{branch}": ["file1.yaml"],
-            "dfin-harness-pipelines/main": ["file2.yaml"],
+            f"acme-harness-pipelines/{branch}": ["file1.yaml"],
+            "acme-harness-pipelines/main": ["file2.yaml"],
         }
         (mem / "branch_index.json").write_text(json.dumps(bi))
 
@@ -246,20 +246,20 @@ class TestCleanupDeletesStaleData:
             depth INTEGER, content_json TEXT)""")
         conn.execute(
             "INSERT INTO hti_skeletons VALUES (?,?,?,?,?,?,?,?,?,?)",
-            ("test:dfin-harness-pipelines:release_26_3:file.yaml",
-             "test", "dfin-harness-pipelines", "release_26_3",
+            ("test:acme-harness-pipelines:release_26_3:file.yaml",
+             "test", "acme-harness-pipelines", "release_26_3",
              "file.yaml", "yaml", "{}", 1, 0, "2024-01-01"),
         )
         conn.execute(
             "INSERT INTO hti_nodes VALUES (?,?,?,?,?)",
-            ("n1", "test:dfin-harness-pipelines:release_26_3:file.yaml",
+            ("n1", "test:acme-harness-pipelines:release_26_3:file.yaml",
              "root.key", 0, "{}"),
         )
         # Also add a skeleton that should NOT be deleted
         conn.execute(
             "INSERT INTO hti_skeletons VALUES (?,?,?,?,?,?,?,?,?,?)",
-            ("test:dfin-harness-pipelines:main:file.yaml",
-             "test", "dfin-harness-pipelines", "main",
+            ("test:acme-harness-pipelines:main:file.yaml",
+             "test", "acme-harness-pipelines", "main",
              "file.yaml", "yaml", "{}", 1, 0, "2024-01-01"),
         )
         conn.commit()
@@ -277,13 +277,13 @@ class TestCleanupDeletesStaleData:
         assert summary["branch_index_keys"] == 1
 
         # Verify files actually gone
-        assert not (vectors / f"dfin-harness-pipelines_{branch}.json").exists()
-        assert not (mem / f"embed_state_dfin-harness-pipelines_{branch}.json").exists()
+        assert not (vectors / f"acme-harness-pipelines_{branch}.json").exists()
+        assert not (mem / f"embed_state_acme-harness-pipelines_{branch}.json").exists()
 
         # Verify sync_state only has main left
         ss = json.loads((mem / "sync_state.json").read_text())
-        assert "dfin-harness-pipelines/release_26_3" not in ss
-        assert "dfin-harness-pipelines/main" in ss
+        assert "acme-harness-pipelines/release_26_3" not in ss
+        assert "acme-harness-pipelines/main" in ss
 
         # Verify HTI main skeleton survived
         conn = sqlite3.connect(str(hti_db))
@@ -330,7 +330,7 @@ class TestExplicitBranchesReposUnaffected:
         shared_repos = _get_repos_using_shared(config)
         names = [r["name"] for r in shared_repos]
         assert "Global-SRE-Tools" not in names
-        assert "dfin-harness-pipelines" in names
+        assert "acme-harness-pipelines" in names
         assert "sh-settings" in names
 
     def test_cleanup_skips_override_repos(self, tmp_client):
@@ -343,7 +343,7 @@ class TestExplicitBranchesReposUnaffected:
         override_file.write_text(json.dumps([{"id": "1"}]))
 
         # Repos that use shared (not Global-SRE-Tools)
-        repos = [{"name": "dfin-harness-pipelines"}, {"name": "sh-settings"}]
+        repos = [{"name": "acme-harness-pipelines"}, {"name": "sh-settings"}]
         cleanup_branch("test", "release_26_3", repos, project_root=tmp_client)
 
         # Override repo's file should still exist
@@ -387,7 +387,7 @@ class TestYamlCommentsPreserved:
 
         updated = config_path.read_text()
         # Comments should be preserved
-        assert "# DFIN Client Repository Configuration" in updated
+        assert "# ACME Client Repository Configuration" in updated
         assert "# Shared branch list" in updated
         assert "# only has main" in updated
         # New branches present

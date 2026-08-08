@@ -23,19 +23,19 @@ class TestQueryGraph(HiveMindTestCase):
         # Create a test graph
         self.create_test_graph_db(
             nodes=[
-                ("pipeline:deploy_audit", "pipeline", "pipelines/deploy_audit.yaml", "dfin-harness-pipelines"),
-                ("audit_service", "service", ".harness/services/audit_service.yaml", "dfin-harness-pipelines"),
-                ("template:rollout_k8s", "template", "templates/rollout_k8s.yaml", "dfin-harness-pipelines"),
+                ("pipeline:deploy_audit", "pipeline", "pipelines/deploy_audit.yaml", "acme-harness-pipelines"),
+                ("audit_service", "service", ".harness/services/audit_service.yaml", "acme-harness-pipelines"),
+                ("template:rollout_k8s", "template", "templates/rollout_k8s.yaml", "acme-harness-pipelines"),
                 ("kv_secret:automation-dev-dbauditservice", "secret", "layer_01_keyvaults/main.tf", "Eastwood-terraform"),
                 ("k8s_secret:audit-db-secret", "k8s_secret", "layer_02_aks/main.tf", "Eastwood-terraform"),
-                ("env:dev", "environment", ".harness/environments/environments.yaml", "dfin-harness-pipelines"),
-                ("env:prod", "environment", ".harness/environments/environments.yaml", "dfin-harness-pipelines"),
+                ("env:dev", "environment", ".harness/environments/environments.yaml", "acme-harness-pipelines"),
+                ("env:prod", "environment", ".harness/environments/environments.yaml", "acme-harness-pipelines"),
             ],
             edges=[
-                ("pipeline:deploy_audit", "audit_service", "USES_SERVICE", "pipelines/deploy_audit.yaml", "dfin-harness-pipelines", "main"),
-                ("pipeline:deploy_audit", "template:rollout_k8s", "CALLS_TEMPLATE", "pipelines/deploy_audit.yaml", "dfin-harness-pipelines", "main"),
-                ("pipeline:deploy_audit", "env:dev", "TARGETS_INFRA", "pipelines/deploy_audit.yaml", "dfin-harness-pipelines", "main"),
-                ("pipeline:deploy_audit", "env:prod", "TARGETS_INFRA", "pipelines/deploy_audit.yaml", "dfin-harness-pipelines", "main"),
+                ("pipeline:deploy_audit", "audit_service", "USES_SERVICE", "pipelines/deploy_audit.yaml", "acme-harness-pipelines", "main"),
+                ("pipeline:deploy_audit", "template:rollout_k8s", "CALLS_TEMPLATE", "pipelines/deploy_audit.yaml", "acme-harness-pipelines", "main"),
+                ("pipeline:deploy_audit", "env:dev", "TARGETS_INFRA", "pipelines/deploy_audit.yaml", "acme-harness-pipelines", "main"),
+                ("pipeline:deploy_audit", "env:prod", "TARGETS_INFRA", "pipelines/deploy_audit.yaml", "acme-harness-pipelines", "main"),
                 ("tf:db_audit", "kv_secret:automation-dev-dbauditservice", "CREATES_KV_SECRET", "layer_01_keyvaults/main.tf", "Eastwood-terraform", "main"),
                 ("k8s_secret:audit-db-secret", "kv_secret:automation-dev-dbauditservice", "READS_KV_SECRET", "layer_02_aks/main.tf", "Eastwood-terraform", "main"),
             ],

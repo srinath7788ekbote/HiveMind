@@ -9,7 +9,7 @@ Returns a structured result with suggestions for the closest indexed branch
 if the requested branch is not indexed.
 
 Usage:
-    python tools/check_branch.py --client dfin --repo Eastwood-terraform --branch release_26_1
+    python tools/check_branch.py --client acme --repo Eastwood-terraform --branch release_26_1
 """
 
 import argparse
@@ -23,13 +23,18 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+
 
 def check_branch(client: str, repo: str, branch: str) -> dict:
     """
     Check if a branch is indexed and/or exists on remote.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         repo: Repository name (e.g. "Eastwood-terraform").
         branch: Branch name to check (e.g. "release_26_1").
 
@@ -299,7 +304,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="HiveMind Check Branch — verify branch availability"
     )
-    parser.add_argument("--client", required=True, help="Client name (e.g. dfin)")
+    parser.add_argument("--client", required=True, help="Client name (e.g. acme)")
     parser.add_argument("--repo", required=True, help="Repository name")
     parser.add_argument("--branch", required=True, help="Branch name to check")
     args = parser.parse_args()

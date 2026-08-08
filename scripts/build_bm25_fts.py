@@ -9,7 +9,7 @@ long-running MCP server never pays the first-build cost on a live query).
 
 Usage:
     python scripts/build_bm25_fts.py                  # all clients
-    python scripts/build_bm25_fts.py --client dfin    # one client
+    python scripts/build_bm25_fts.py --client acme    # one client
 """
 
 import argparse

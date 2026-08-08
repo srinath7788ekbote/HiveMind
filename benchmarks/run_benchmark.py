@@ -10,13 +10,14 @@ Usage:
     python benchmarks/run_benchmark.py --category B             # Only broad search
     python benchmarks/run_benchmark.py --category C             # Only cross-repo
     python benchmarks/run_benchmark.py --question A1            # Single question
-    python benchmarks/run_benchmark.py --client dfin            # Specify client
+    python benchmarks/run_benchmark.py --client acme            # Specify client
     python benchmarks/run_benchmark.py --verbose                # Show progress
     python benchmarks/run_benchmark.py --json                   # Output raw JSON
     python benchmarks/run_benchmark.py --output results.md      # Save report to file
 """
 
 import argparse
+import importlib
 import json
 import sys
 import time
@@ -234,8 +235,12 @@ Examples:
         """,
     )
     parser.add_argument(
-        "--version", choices=["v1", "v2", "gail"], default="v2",
-        help="Question set: v1 (original), v2 (hard, dfin), gail (dfin_gail_ai) — default: v2",
+        "--version", choices=["v1", "v2", "acme_ai"], default="v1",
+        help=(
+            "Question set: v1 (shipped, client-agnostic). v2/acme-ai are "
+            "client-derived fixtures kept out of version control — they only "
+            "work if you have generated them locally. Default: v1"
+        ),
     )
     parser.add_argument(
         "--client", default=None,
@@ -264,22 +269,28 @@ Examples:
 
     args = parser.parse_args()
 
-    # Load question module
-    if args.version == "v1":
-        from benchmarks.questions_v1 import (
-            BENCHMARK_QUESTIONS, get_questions_by_category, get_question_by_id,
+    # Load question module. Only v1 ships with the repo; the other sets are
+    # derived from real client repositories and are deliberately kept out of
+    # version control, so import failure is expected rather than exceptional.
+    module_name = {
+        "v1": "benchmarks.questions_v1",
+        "v2": "benchmarks.questions_v2",
+        "acme_ai": "benchmarks.questions_acme_ai",
+    }[args.version]
+    try:
+        question_module = importlib.import_module(module_name)
+    except ImportError:
+        print(
+            f"ERROR: question set '{args.version}' is not available "
+            f"({module_name} not found).\n"
+            "Only 'v1' ships with HiveMind; client-derived sets are gitignored "
+            "and must be generated locally.",
+            file=sys.stderr,
         )
-    elif args.version == "gail":
-        from benchmarks.questions_gail import (
-            BENCHMARK_QUESTIONS, get_questions_by_category, get_question_by_id,
-        )
-        # gail questions target the dfin_gail_ai client by default
-        if not args.client:
-            args.client = "dfin_gail_ai"
-    else:
-        from benchmarks.questions_v2 import (
-            BENCHMARK_QUESTIONS, get_questions_by_category, get_question_by_id,
-        )
+        sys.exit(1)
+    BENCHMARK_QUESTIONS = question_module.BENCHMARK_QUESTIONS
+    get_questions_by_category = question_module.get_questions_by_category
+    get_question_by_id = question_module.get_question_by_id
 
     # Determine client
     client = args.client

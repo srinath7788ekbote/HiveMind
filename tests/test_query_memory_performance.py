@@ -92,8 +92,8 @@ class TestBranchFiltering(unittest.TestCase):
 
     def test_filters_to_matching_branch(self):
         files = self._paths(
-            "dfin-harness-pipelines_main.json",
-            "dfin-harness-pipelines_release_26_2.json",
+            "acme-harness-pipelines_main.json",
+            "acme-harness-pipelines_release_26_2.json",
             "Eastwood-terraform_main.json",
         )
         result = _filter_vector_files_by_branch(files, "release_26_2")

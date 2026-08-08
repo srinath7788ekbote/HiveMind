@@ -125,7 +125,7 @@ class TestHTIBranchContent:
         assert _git(hti_project["repo"], "branch", "--show-current") == "main"
 
     def test_remote_only_branch_uses_origin_fallback(self, hti_project, tmp_path):
-        """Branches that exist only as origin/<branch> (the gail topology)."""
+        """Branches that exist only as origin/<branch> (the acme-ai topology)."""
         clone = tmp_path / "clone"
         _git(tmp_path, "clone", str(hti_project["repo"]), str(clone))
         local = _git(clone, "branch", "--format=%(refname:short)")

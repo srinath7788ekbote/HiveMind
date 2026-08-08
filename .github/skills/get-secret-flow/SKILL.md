@@ -26,7 +26,7 @@ python tools/get_secret_flow.py "{service_name}" --client {client}
 
 | Flag | Purpose | Example |
 |------|---------|---------|
-| --client | Override active client | --client dfin |
+| --client | Override active client | --client acme |
 | --env | Filter by environment | --env production |
 
 ## Output

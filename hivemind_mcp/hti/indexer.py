@@ -4,9 +4,9 @@ Reads clients/<client>/repos.yaml, walks each repo for infrastructure
 files, extracts skeleton trees and nodes, and stores them in hti.sqlite.
 
 Usage:
-    python hivemind_mcp/hti/indexer.py --client dfin
-    python hivemind_mcp/hti/indexer.py --client dfin --branch release_26_2
-    python hivemind_mcp/hti/indexer.py --client dfin --force
+    python hivemind_mcp/hti/indexer.py --client acme
+    python hivemind_mcp/hti/indexer.py --client acme --branch release_26_2
+    python hivemind_mcp/hti/indexer.py --client acme --force
 """
 
 import argparse
@@ -150,7 +150,7 @@ def index_client(
     """Index all repos for a client into hti.sqlite.
 
     Args:
-        client: Client name (e.g., "dfin").
+        client: Client name (e.g., "acme").
         branch: Optional branch filter. If None, uses "main".
         force: If True, re-index all files regardless of mtime.
         project_root: Override project root for testing.
@@ -391,7 +391,7 @@ def prune_unconfigured_branches(client: str, project_root: Path = None) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description="HTI Indexer — index YAML/HCL files")
-    parser.add_argument("--client", required=True, help="Client name (e.g., dfin)")
+    parser.add_argument("--client", required=True, help="Client name (e.g., acme)")
     parser.add_argument("--branch", default=None, help="Branch to index (default: main)")
     parser.add_argument("--force", action="store_true", help="Re-index all files")
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose output")

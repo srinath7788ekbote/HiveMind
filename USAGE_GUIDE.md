@@ -66,7 +66,7 @@ make add-client
 
 The interactive wizard asks for:
 
-* **Client name** — short identifier (e.g., `dfin`)
+* **Client name** — short identifier (e.g., `acme`)
 * **Display name** — human-readable name
 * **Repos** — for each repo:
   * Name (e.g., `Eastwood-terraform`)
@@ -146,7 +146,7 @@ HiveMind calls `hivemind_query_memory` → returns exact CPU/memory values from 
 ```
 📋 Finding: tagging-service has cpu: 500m, memory: 512Mi (request), cpu: 1, memory: 1Gi (limit)
 📁 Sources:
-  - `charts/tagging-service/values.yaml` [repo: newAd_Artifacts, branch: release_26_3]
+  - `charts/tagging-service/values.yaml` [repo: acme-artifacts, branch: release_26_3]
 ```
 
 ***
@@ -472,7 +472,7 @@ After crawling a new client, also set up HTI:
 make hti-setup CLIENT=<client>
 ```
 
-This runs migration (creates `hti_skeletons` and `hti_nodes` tables) then indexes all repos (3,369 files = \~140K nodes for dfin).
+This runs migration (creates `hti_skeletons` and `hti_nodes` tables) then indexes all repos (3,369 files = \~140K nodes for acme).
 
 ### Keeping HTI updated
 
@@ -489,7 +489,7 @@ Check what's indexed:
 
 ```Shell
 make hti-status
-make hti-status CLIENT=dfin
+make hti-status CLIENT=acme
 ```
 
 ***
@@ -498,6 +498,8 @@ make hti-status CLIENT=dfin
 
 HiveMind includes an automated benchmark to validate KB accuracy after indexing, syncing, or making changes.
 
+For exact accuracy measurement across both configured projects, use the separate [Strict Copilot Benchmark Guide](benchmarks/STRICT_BENCHMARK_GUIDE.md). It defines 40 source-pinned ACME questions and 40 ACME_AI questions, blind five-question Copilot batches, independent judging, deterministic scoring, reproducibility artifacts, and the zero-external-API boundary.
+
 ### Overview
 
 Two question sets are available:
@@ -505,7 +507,7 @@ Two question sets are available:
 | Version | Questions | Difficulty | Source                                                                                                                                                                                                               |
 | ------- | --------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **v1**  | 30        | Standard   | Manual benchmark questions covering HTI structural, broad search, and cross-repo queries                                                                                                                             |
-| **v2**  | 30        | Hard       | Generated from deep exploration of all 7 DFIN repos — tests non-obvious details like Redis ACL patterns, CIDR calculations, init container sidecars, KEDA autoscaling, disabled role assignments, and ASB queue RBAC |
+| **v2**  | 30        | Hard       | Generated from deep exploration of all 7 ACME repos — tests non-obvious details like Redis ACL patterns, CIDR calculations, init container sidecars, KEDA autoscaling, disabled role assignments, and ASB queue RBAC |
 
 Each question defines a tool call sequence and validators. Scoring: 3=correct+citation+path, 2=correct+citation, 1=correct only, 0=wrong/missing.
 
@@ -581,7 +583,7 @@ patches wake settings onto an existing task without re-registering it.
 
 ```Shell
 make doctor              # all clients
-make doctor CLIENT=dfin  # one client
+make doctor CLIENT=acme  # one client
 ```
 
 One read-only command that reports: disk per client, SQLite freelist
@@ -595,13 +597,13 @@ on any warning for scripting.
 ### Before investigating an incident
 
 ```Shell
-make status CLIENT=dfin
+make status CLIENT=acme
 ```
 
 Check that the KB is fresh. If stale:
 
 ```Shell
-make sync CLIENT=dfin
+make sync CLIENT=acme
 ```
 
 ### During investigation
@@ -625,8 +627,8 @@ The nightly job (`sync_kb_nightly.bat`) runs branch rotation for **every** clien
 
 ```Shell
 make rotate-branches                 # all discovered clients (uses per-client rotate_keep)
-make rotate-branches CLIENT=dfin     # one client
-make rotate-branches CLIENT=dfin KEEP=4   # override the keep count for this run
+make rotate-branches CLIENT=acme     # one client
+make rotate-branches CLIENT=acme KEEP=4   # override the keep count for this run
 ```
 
 Rotation reads each client's remotes, keeps the newest `rotate_keep` release branches (set per client in `repos.yaml`; defaults to 4), updates `shared_branches`, and with `--cleanup` deletes the data for branches that aged out. Requirements and notes:
@@ -679,7 +681,7 @@ Run `make chromadb CLIENT=x` once to populate ChromaDB from existing JSON data. 
 
 Release branches usually share 95%+ of their content with the default branch, yet a full per-branch ChromaDB collection stores a complete copy. With branch overlay dedup, non-default branch collections store **only the chunks of files that diverge** from the default branch; identical chunks are copied (not re-embedded) and queries transparently merge the overlay with the default-branch collection for everything else. JSON chunk files and BM25 are unaffected (they stay full per branch and remain the rebuildable source of truth).
 
-This is **on by default** for dfin and dfin_gail_ai (`dedup_branches: true` in their `repos.yaml`) and is defaulted on by the add-client wizard, so new clients get it automatically. Once the flag is set, **every** re-embed path honors it without any extra flag — `make chromadb`, `make rebuild-branches`, `make crawl`, and `make sync`/`make full-sync` all build overlays directly rather than full collections.
+This is **on by default** for acme and acme_ai (`dedup_branches: true` in their `repos.yaml`) and is defaulted on by the add-client wizard, so new clients get it automatically. Once the flag is set, **every** re-embed path honors it without any extra flag — `make chromadb`, `make rebuild-branches`, `make crawl`, and `make sync`/`make full-sync` all build overlays directly rather than full collections.
 
 **Enabling for a client that doesn't have it** — add to its `repos.yaml` and repopulate:
 

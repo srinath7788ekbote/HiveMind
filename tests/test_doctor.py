@@ -21,6 +21,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 import scripts.doctor as doctor_mod
 import scripts.gc_memory as gc_mod
 from scripts.doctor import (
+    _embedding_gaps,
     _sqlite_stats,
     _sync_ages,
     benchmark_status,
@@ -133,6 +134,69 @@ class TestClientReport(_TempClient):
     def test_missing_client_dir(self):
         report = client_report("no_such_client")
         self.assertTrue(report["warnings"])
+
+
+class _FakeCollection:
+    def __init__(self, name):
+        self.name = name
+
+
+class _FakeChromaClient:
+    def __init__(self, collection_names):
+        self._names = collection_names
+
+    def list_collections(self):
+        return [_FakeCollection(n) for n in self._names]
+
+
+class TestEmbeddingGaps(_TempClient):
+    """Regression coverage for the 'chunks extracted but never embedded'
+    class of bug found via populate_chromadb.py --verify (a collection
+    that sync_state.json expects has no ChromaDB collection at all)."""
+
+    def _write_sync_state(self, keys):
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        state = {k: {"commit": "abc", "synced_at": now} for k in keys}
+        (self.mem / "sync_state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    def test_no_gaps_when_all_collections_exist(self):
+        self._write_sync_state(["repo-a/main"])
+        with patch("chromadb.PersistentClient",
+                    return_value=_FakeChromaClient(["repo-a_main"])):
+            self.assertEqual(_embedding_gaps(self.CLIENT, self.mem), [])
+
+    def test_flags_entirely_missing_collection(self):
+        self._write_sync_state(["repo-a/main", "repo-a/release_26_10"])
+        with patch("chromadb.PersistentClient",
+                    return_value=_FakeChromaClient(["repo-a_main"])):
+            gaps = _embedding_gaps(self.CLIENT, self.mem)
+        self.assertEqual(gaps, ["repo-a_release_26_10"])
+
+    def test_zero_own_chunks_overlay_is_not_a_gap(self):
+        """A branch overlay collection can legitimately exist with 0 own
+        chunks (byte-identical to its base branch) -- presence in
+        list_collections() is what matters, not chunk count."""
+        self._write_sync_state(["repo-a/main", "repo-a/release_26_7"])
+        with patch("chromadb.PersistentClient",
+                    return_value=_FakeChromaClient(["repo-a_main", "repo-a_release_26_7"])):
+            self.assertEqual(_embedding_gaps(self.CLIENT, self.mem), [])
+
+    def test_no_sync_state_returns_empty(self):
+        self.assertEqual(_embedding_gaps(self.CLIENT, self.mem), [])
+
+    def test_chromadb_error_returns_empty_gracefully(self):
+        self._write_sync_state(["repo-a/main"])
+        with patch("chromadb.PersistentClient", side_effect=RuntimeError("boom")):
+            self.assertEqual(_embedding_gaps(self.CLIENT, self.mem), [])
+
+    def test_client_report_warns_on_gap(self):
+        self._write_chroma_db()
+        self._write_sync_state(["repo-a/main", "repo-a/release_26_10"])
+        (self.vec / "bm25_fts.sqlite3").write_bytes(b"stub")
+        with patch("chromadb.PersistentClient",
+                    return_value=_FakeChromaClient(["repo-a_main"])):
+            report = client_report(self.CLIENT)
+        self.assertTrue(any("NO ChromaDB collection" in w for w in report["warnings"]))
 
 
 class TestBenchmarkStatus(_TempClient):

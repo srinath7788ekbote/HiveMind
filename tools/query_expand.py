@@ -23,7 +23,7 @@ multi-hop.  For single-hop questions with good vocabulary overlap, plain
 query_memory is cheaper and just as accurate.
 
 Usage:
-    python tools/query_expand.py --client dfin --query "how does the app get its db password" \
+    python tools/query_expand.py --client acme --query "how does the app get its db password" \
         --variants "key vault secret database connection string" "spring datasource credentials"
 """
 
@@ -35,6 +35,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 from tools.query_memory import (
     _annotate_retrieval_quality,

@@ -6,10 +6,10 @@ the file path, then reads from disk for complete content.  Returns both
 KB coverage info and full file content when available.
 
 Usage:
-    python tools/read_file.py --client dfin --repo dfin-harness-pipelines \\
+    python tools/read_file.py --client acme --repo acme-harness-pipelines \\
         --file newad/cd/cd_deploy_env/pipeline.yaml --branch main
 
-    python tools/read_file.py --client dfin --repo Eastwood-terraform \\
+    python tools/read_file.py --client acme --repo Eastwood-terraform \\
         --file layer_5/secrets.tf
 """
 
@@ -143,30 +143,48 @@ def _read_from_disk(repo_path: str, file_path: str, branch: str = None) -> dict:
             validate_ref(branch)
         except InvalidRefError as e:
             return {"error": f"Branch rejected: {e}"}
-        # Try git show <branch>:<file_path> first
+        # git show <branch>:<file_path> is the ONLY sanctioned way to read
+        # branch-specific content. We must NEVER fall back to a working-tree
+        # read here: the working tree can be checked out to an arbitrary
+        # different branch at read time, and silently substituting its
+        # content while still labeling the result `source_branch: branch`
+        # would misattribute wrong-branch (or plain wrong-commit) content as
+        # verified-from-`branch`. A caller has no way to detect that
+        # substitution happened. Any git show failure — timeout, missing
+        # path, transient error — must surface as an explicit error instead.
         try:
             result = subprocess.run(
                 ["git", "show", f"{branch}:{file_path}"],
                 cwd=repo_path,
                 capture_output=True,
                 text=True,
-                timeout=15,
+                timeout=60,
                 encoding="utf-8",
                 errors="replace",
             )
-            if result.returncode == 0:
-                content = result.stdout
-                return {
-                    "content": content,
-                    "line_count": content.count("\n") + (1 if content and not content.endswith("\n") else 0),
-                    "size_bytes": len(content.encode("utf-8")),
-                    "source_branch": branch,
-                }
-        except (subprocess.TimeoutExpired, OSError):
-            pass
-        # Fall through to working tree read
+        except subprocess.TimeoutExpired:
+            return {"error": f"git show {branch}:{file_path} timed out after 60s"}
+        except OSError as e:
+            return {"error": f"git show {branch}:{file_path} failed to run: {e}"}
 
-    # Read from working tree
+        if result.returncode == 0:
+            content = result.stdout
+            return {
+                "content": content,
+                "line_count": content.count("\n") + (1 if content and not content.endswith("\n") else 0),
+                "size_bytes": len(content.encode("utf-8")),
+                "source_branch": branch,
+            }
+
+        stderr = (result.stderr or "").strip()
+        return {
+            "error": (
+                f"git show {branch}:{file_path} failed (exit {result.returncode})"
+                + (f": {stderr}" if stderr else "")
+            )
+        }
+
+    # No branch requested — an intentional working-tree read.
     if not full_path.exists():
         return {"error": f"File not found: {full_path}"}
 
@@ -186,11 +204,19 @@ def _read_from_disk(repo_path: str, file_path: str, branch: str = None) -> dict:
 # Main Read Logic
 # ---------------------------------------------------------------------------
 
+def _number_lines(content: str) -> str:
+    """Prefix each line with its 1-based line number (cat -n style)."""
+    return "\n".join(
+        f"{i:>6}\t{line}" for i, line in enumerate(content.split("\n"), start=1)
+    )
+
+
 def read_file(
     client: str,
     repo: str,
     file_path: str,
     branch: str = None,
+    numbered: bool = False,
 ) -> dict:
     """
     Read a file from a repo with KB cross-reference.
@@ -200,10 +226,12 @@ def read_file(
     Step 3: Return both KB info and full content
 
     Args:
-        client: Client name (e.g., 'dfin').
-        repo: Repository name (e.g., 'dfin-harness-pipelines').
+        client: Client name (e.g., 'acme').
+        repo: Repository name (e.g., 'acme-harness-pipelines').
         file_path: Path within the repo (e.g., 'newad/cd/cd_deploy_env/pipeline.yaml').
         branch: Optional branch to read from (uses git show).
+        numbered: Prefix each content line with its 1-based line number so
+            callers can cite exact line ranges (evidence line_start/line_end).
 
     Returns:
         Dict with file content and metadata.
@@ -272,7 +300,7 @@ def read_file(
         return result
 
     # Step 3: Return disk content (authoritative) + KB metadata
-    result["content"] = disk_info["content"]
+    result["content"] = _number_lines(disk_info["content"]) if numbered else disk_info["content"]
     result["line_count"] = disk_info["line_count"]
     result["branch"] = disk_info.get("source_branch", branch)
 
@@ -301,13 +329,17 @@ def main():
     parser = argparse.ArgumentParser(
         description="Read file content from a repo with KB cross-reference."
     )
-    parser.add_argument("--client", required=True, help="Client name (e.g., dfin)")
+    parser.add_argument("--client", required=True, help="Client name (e.g., acme)")
     parser.add_argument("--repo", required=True, help="Repository name")
     parser.add_argument("--file", required=True, help="File path within the repo")
     parser.add_argument("--branch", default=None, help="Branch to read from (optional)")
     parser.add_argument(
         "--json", dest="json_output", action="store_true",
         help="Output raw JSON instead of formatted text",
+    )
+    parser.add_argument(
+        "--numbered", action="store_true",
+        help="Prefix each content line with its line number (for citing line ranges)",
     )
 
     args = parser.parse_args()
@@ -318,6 +350,7 @@ def main():
             repo=args.repo,
             file_path=args.file,
             branch=args.branch,
+            numbered=args.numbered,
         )
 
         if args.json_output:

@@ -27,7 +27,7 @@ def build_profile(
     Run all discovery modules and build the discovered_profile.yaml.
 
     Args:
-        client_name: Client identifier (e.g., "dfin")
+        client_name: Client identifier (e.g., "acme")
         repo_configs: List of repo config dicts from repos.yaml,
                       each with at least "name" and "path" keys.
         output_dir: Directory to write discovered_profile.yaml

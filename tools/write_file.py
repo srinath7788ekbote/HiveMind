@@ -5,10 +5,10 @@ Creates or overwrites a file in a local client repo on a safe working branch.
 Does NOT git add, commit, or push — the user reviews and does that manually.
 
 Usage:
-    python tools/write_file.py --client dfin --repo dfin-harness-pipelines \\
+    python tools/write_file.py --client acme --repo acme-harness-pipelines \\
         --branch main --path some/path/file.yaml --content "..."
 
-    python tools/write_file.py --client dfin --repo dfin-harness-pipelines \\
+    python tools/write_file.py --client acme --repo acme-harness-pipelines \\
         --branch release_26_3 --path ci/precheck.yaml --content "..." \\
         --intent "create release precheck pipeline"
 
@@ -117,8 +117,8 @@ def find_repo_path(client: str, repo_name: str, file_path: str = "", content: st
     Near-misses are reported as suggestions in the error instead.
 
     Args:
-        client: Client name (e.g., 'dfin').
-        repo_name: Repository name (e.g., 'dfin-harness-pipelines').
+        client: Client name (e.g., 'acme').
+        repo_name: Repository name (e.g., 'acme-harness-pipelines').
         file_path: Unused (kept for signature compatibility).
         content: Unused (kept for signature compatibility).
 
@@ -244,7 +244,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Write a file to a local repo on a safe working branch."
     )
-    parser.add_argument("--client", required=True, help="Client name (e.g., dfin)")
+    parser.add_argument("--client", required=True, help="Client name (e.g., acme)")
     parser.add_argument("--repo", required=True, help="Repository name")
     parser.add_argument("--branch", default="main", help="Source branch (default: main)")
     parser.add_argument("--path", required=True, help="Relative file path within the repo")

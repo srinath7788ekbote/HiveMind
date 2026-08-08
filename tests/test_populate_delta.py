@@ -633,3 +633,68 @@ class TestLockfile:
         ])
         _run_populate(project)
         assert not _lock_path("testclient", project["root"]).exists()
+
+
+class TestCLICollectionsFlag:
+    """--collections must scope a normal populate run, not just --restamp.
+
+    Regression coverage: the CLI's ``populate()``/``run_all_populate()``
+    already accepted a ``collections`` kwarg to target a repair run at
+    specific '{repo}_{branch}' collections, but ``main()`` only forwarded
+    ``args.collections`` on the ``--restamp`` path -- a plain
+    ``--collections X Y`` run silently processed the entire client corpus
+    instead of just X and Y.
+    """
+
+    def test_collections_forwarded_on_normal_run(self, monkeypatch):
+        import sys
+        from unittest.mock import patch
+        from scripts.populate_chromadb import main
+
+        argv = [
+            "populate_chromadb.py",
+            "--client", "testclient",
+            "--collections", "repoA_release_26_10", "repoB_release_26_10",
+            "--dry-run",
+        ]
+        monkeypatch.setattr(sys, "argv", argv)
+
+        with patch("scripts.populate_chromadb.run_all_populate") as mock_run:
+            main()
+
+        assert mock_run.call_count == 1
+        assert mock_run.call_args.kwargs["collections"] == [
+            "repoA_release_26_10", "repoB_release_26_10",
+        ]
+
+    def test_collections_still_forwarded_on_restamp(self, monkeypatch):
+        import sys
+        from unittest.mock import patch
+        from scripts.populate_chromadb import main
+
+        argv = [
+            "populate_chromadb.py",
+            "--client", "testclient",
+            "--collections", "repoA_release_26_10",
+            "--restamp",
+        ]
+        monkeypatch.setattr(sys, "argv", argv)
+
+        with patch("scripts.populate_chromadb.restamp") as mock_restamp:
+            main()
+
+        assert mock_restamp.call_count == 1
+        assert mock_restamp.call_args.args[1] == ["repoA_release_26_10"]
+
+    def test_no_collections_flag_means_none_forwarded(self, monkeypatch):
+        import sys
+        from unittest.mock import patch
+        from scripts.populate_chromadb import main
+
+        argv = ["populate_chromadb.py", "--client", "testclient", "--dry-run"]
+        monkeypatch.setattr(sys, "argv", argv)
+
+        with patch("scripts.populate_chromadb.run_all_populate") as mock_run:
+            main()
+
+        assert mock_run.call_args.kwargs["collections"] is None

@@ -43,7 +43,10 @@ _ENDPOINT_PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r'[\w.-]+\.redis\.cache\.windows\.net'), "redis"),
     (re.compile(r'[\w.-]+\.blob\.core\.windows\.net'), "storage"),
     (re.compile(r'https?://[\w.-]*salesforce\.com[\w/.-]*'), "salesforce"),
-    (re.compile(r'https?://login[\w.-]*\.dfinsolutions\.com[\w/.-]*'), "auth0"),
+    # Custom Auth0 login domains, e.g. https://login-dev.<company>.com/oauth/token.
+    # Kept generic (any login* host) so no single tenant's domain is baked in;
+    # ordered after salesforce so login.salesforce.com stays classified as salesforce.
+    (re.compile(r'https?://login[\w-]*\.[\w.-]+\.[a-z]{2,}[\w/.-]*'), "auth0"),
     (re.compile(r'[\w.-]+\.auth0app\.com[\w/.-]*'), "auth0"),
     (re.compile(r'[\w.-]+\.azurewebsites\.net'), "app_service"),
     (re.compile(r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?'), "internal_endpoint"),

@@ -170,8 +170,8 @@ def find_repo_path(
     Find the local path for a repo from clients/<client>/repos.yaml.
 
     Args:
-        client: Client name (e.g., 'dfin').
-        repo_name: Repository name (e.g., 'dfin-harness-pipelines').
+        client: Client name (e.g., 'acme').
+        repo_name: Repository name (e.g., 'acme-harness-pipelines').
         project_root: HiveMind project root (callers pass their module-level
             PROJECT_ROOT so test patches keep working).
         allow_fuzzy: When True (read paths), a single unambiguous substring

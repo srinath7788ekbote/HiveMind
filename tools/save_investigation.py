@@ -5,12 +5,12 @@ Stores the investigation as JSON and indexes it in ChromaDB for
 future recall via BM25/semantic search.
 
 Usage:
-    python tools/save_investigation.py --client dfin \
+    python tools/save_investigation.py --client acme \
         --service tagging-service \
         --incident_type CrashLoopBackOff \
         --root_cause "Spring bean failed to initialize" \
         --resolution "Restarted dependency pod" \
-        --files "charts/tagging-service/templates/deployment.yaml:newAd_Artifacts:release_26_2" \
+        --files "charts/tagging-service/templates/deployment.yaml:acme-artifacts:release_26_2" \
         --tags "spring-boot,bean-init,dependency"
 """
 
@@ -23,6 +23,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 VALID_INCIDENT_TYPES = {
     "CrashLoopBackOff",
@@ -51,7 +56,7 @@ def save_investigation(
     Save a completed investigation to memory.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         service_name: Primary service investigated.
         incident_type: One of the VALID_INCIDENT_TYPES.
         root_cause_summary: 2-3 sentence factual summary of root cause.

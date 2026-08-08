@@ -197,12 +197,30 @@ def _call_hti_fetch_nodes(skeleton_id: str, node_paths: str) -> dict:
     }
 
 
+def _first_configured_repo(client: str) -> str:
+    """First repo configured for the client.
+
+    Benchmark fixtures reference repos through the $REPO placeholder rather
+    than a hardcoded name, so a question set stays client-agnostic and runs
+    against whatever repos the active client actually has configured.
+    """
+    try:
+        from sync.config_loader import load_client_config
+
+        repos = load_client_config(client, project_root=PROJECT_ROOT).get("repos", [])
+        return str(repos[0].get("name", "")) if repos else ""
+    except Exception:
+        return ""
+
+
 def _resolve_arg(value, context: dict):
-    """Replace placeholder strings like $CLIENT, $SKELETON_ID."""
+    """Replace placeholder strings like $CLIENT, $REPO, $SKELETON_ID."""
     if not isinstance(value, str):
         return value
     if value == "$CLIENT":
-        return context.get("client", "dfin")
+        return context.get("client", "")
+    if value == "$REPO":
+        return context.get("repo", "")
     if value == "$SKELETON_ID":
         return context.get("skeleton_id", "")
     return value
@@ -224,7 +242,7 @@ def run_question(question: dict, client: str) -> dict:
             "total_duration_ms": 456,
         }
     """
-    context = {"client": client, "skeleton_id": ""}
+    context = {"client": client, "skeleton_id": "", "repo": _first_configured_repo(client)}
     tool_results = []
     accumulated_text = ""
     total_start = time.time()

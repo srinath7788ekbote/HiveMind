@@ -79,7 +79,7 @@ async def hivemind_query_memory(
     hivemind_dependency_query instead (graph-first).
 
     Args:
-        client: Client name (e.g. "dfin"). Call get_active_client to find this.
+        client: Client name (e.g. "acme"). Call get_active_client to find this.
         query: Natural language search query.
         branch: Optional branch filter (e.g. "main", "release_26_3").
         filter_type: Optional file type filter (e.g. "terraform", "pipeline").
@@ -135,7 +135,7 @@ async def hivemind_query_expand(
     - variants_dropped_over_budget: reformulations ignored (max 4).
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         query: The original user question.
         variants: Up to 4 reformulations (sub-questions or HyDE passage).
         branch: Optional branch filter.
@@ -186,7 +186,7 @@ async def hivemind_dependency_query(
     the blast radius, and hivemind_get_entity for one entity's details.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         entity: Entity name or ID (service, secret, module, resource).
         direction: "out" (dependencies), "in" (dependents), "both".
         depth: Graph traversal depth (default 2 = direct + transitive).
@@ -225,7 +225,7 @@ async def hivemind_query_graph(
     and infrastructure connections.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         entity: Entity name or ID to search from.
         direction: "out" (dependencies), "in" (dependents), or "both".
         depth: How many hops to traverse (default 1).
@@ -259,7 +259,7 @@ async def hivemind_get_entity(
     or secret and want its full details.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         name: Entity name to look up.
         branch: Optional branch filter.
     """
@@ -289,7 +289,7 @@ async def hivemind_search_files(
     Useful for locating Terraform files, pipeline YAMLs, Helm charts, etc.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         query: Search pattern for file names/paths.
         file_type: File type filter (e.g. "terraform", "pipeline", "helm_values").
         repo: Repository name filter.
@@ -325,7 +325,7 @@ async def hivemind_get_pipeline(
     variables, connectors, triggers, and approval gates.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         name: Pipeline name or identifier to find.
         file: Exact file path of the pipeline YAML.
         repo: Repository name to search in.
@@ -360,7 +360,7 @@ async def hivemind_get_secret_flow(
     or secret rotation.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         secret: Secret name to trace (e.g. "automation-dev-dbauditservice").
         branch: Optional branch filter.
     """
@@ -393,7 +393,7 @@ async def hivemind_impact_analysis(
     Use this BEFORE making changes to understand impact.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         file: File path to analyse (provide file or entity, not both).
         entity: Entity name to analyse.
         repo: Repository name filter.
@@ -427,7 +427,7 @@ async def hivemind_diff_branches(
     branches, categorised by file type.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         repo: Repository name.
         base: Base branch name (e.g. "main").
         compare: Compare branch name (e.g. "release_26_3").
@@ -455,7 +455,7 @@ async def hivemind_list_branches(
     integration, release, feature), last commit time, and indexing status.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         repo: Repository name, or "all" for all repos (default "all").
     """
     try:
@@ -478,7 +478,7 @@ async def hivemind_set_client(
     the client configuration exists.
 
     Args:
-        client: Client name to activate (e.g. "dfin").
+        client: Client name to activate (e.g. "acme").
     """
     try:
         result = await _run_with_timeout(
@@ -505,7 +505,7 @@ async def hivemind_write_file(
     etc.) — never writes directly to protected branches.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         repo_name: Repository name.
         branch: Target branch name.
         file_path: Path within the repo for the file.
@@ -543,7 +543,7 @@ async def hivemind_save_investigation(
     Never auto-save.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         service_name: Primary service investigated.
         incident_type: One of: CrashLoopBackOff, OOMKilled, SecretMount,
             ProbeFailure, PipelineFailure, InfraFailure, AppStartup,
@@ -592,7 +592,7 @@ async def hivemind_recall_investigation(
     any new investigation to check for prior art.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         query: Natural language search query.
         service_name: Optional exact-match filter on service name.
         incident_type: Optional exact-match filter on incident type.
@@ -625,8 +625,8 @@ async def hivemind_read_file(
     read before writing.
 
     Args:
-        client: Client name (e.g. "dfin").
-        repo: Repository name (e.g. "dfin-harness-pipelines").
+        client: Client name (e.g. "acme").
+        repo: Repository name (e.g. "acme-harness-pipelines").
         file_path: Path within the repo (e.g. "newad/cd/cd_deploy_env/pipeline.yaml").
         branch: Optional branch to read from (uses git show).
     """
@@ -659,7 +659,7 @@ async def hivemind_propose_edit(
     NEVER use on main/release/hotfix branches.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         repo: Repository name.
         file_path: Path within the repo.
         branch: Target branch for the edit.
@@ -696,7 +696,7 @@ async def hivemind_check_branch(
     indexed branch if not indexed.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         repo: Repository name (e.g. "Eastwood-terraform").
         branch: Branch name to check (e.g. "release_26_1").
     """
@@ -765,7 +765,7 @@ async def hivemind_ensure_fresh(
     has the latest data.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         repos: Optional comma-separated repo names to check (default: all).
         branches: Optional comma-separated branch names to check (default: all).
     """
@@ -803,7 +803,7 @@ async def hivemind_hti_get_skeleton(
     hivemind_hti_fetch_nodes to get the full content.
 
     Args:
-        client: Client name (e.g. "dfin"). Call get_active_client to find this.
+        client: Client name (e.g. "acme"). Call get_active_client to find this.
         repo: Repository name, or "all" for all repos (default "all").
         file_type: Filter by type: "harness", "terraform", "helm", "generic", or "all".
         file_path: Optional specific file path to look up.

@@ -27,29 +27,15 @@ def read_skill(name):
 
 
 def extract_frontmatter(content):
-    """Extract YAML frontmatter between --- markers.
-    
-    Handles files that may start with backtick fence wrappers
-    (e.g., `````skill or ````skill) before the --- markers.
-    """
+    """Extract YAML frontmatter between --- markers."""
     if not content:
         return ""
     lines = content.split("\n")
-    start_idx = None
-    end_idx = None
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        # Skip backtick fence lines (e.g., ````skill, `````skill)
-        if stripped.startswith("`"):
-            continue
-        if stripped == "---":
-            if start_idx is None:
-                start_idx = i
-            else:
-                end_idx = i
-                break
-    if start_idx is not None and end_idx is not None:
-        return "\n".join(lines[start_idx + 1:end_idx])
+    if lines[0].strip() != "---":
+        return ""
+    for end_idx, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            return "\n".join(lines[1:end_idx])
     return ""
 
 
@@ -125,6 +111,14 @@ class TestSkillFrontmatter(unittest.TestCase):
             "min_triggers": 10,
         },
     }
+
+    def test_frontmatter_starts_at_first_line(self):
+        for skill_path in SKILLS_DIR.glob("*/SKILL.md"):
+            content = skill_path.read_text(encoding="utf-8")
+            self.assertTrue(
+                content.startswith("---\n"),
+                f"Skill {skill_path.parent.name}: frontmatter must start at line 1",
+            )
 
     def test_frontmatter_has_name(self):
         """Each skill frontmatter declares a name field."""

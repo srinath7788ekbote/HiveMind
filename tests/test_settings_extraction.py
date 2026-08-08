@@ -42,15 +42,15 @@ class TestSettingsExtraction(HiveMindTestCase):
     # --- Endpoint extraction ---
 
     def test_extracts_servicebus_endpoint(self):
-        """Finds sb-dfin-eus2-prd-rman.servicebus.windows.net as CONNECTS_TO edge."""
+        """Finds sb-acme-eus2-prd-main.servicebus.windows.net as CONNECTS_TO edge."""
         edges = _extract_from_settings(self.cs_prod, self.repo)
         sb_edges = [
             e for e in edges
             if e["edge_type"] == CONNECTS_TO
-            and "sb-dfin-eus2-prd-rman.servicebus.windows.net" in e["target"]
+            and "sb-acme-eus2-prd-main.servicebus.windows.net" in e["target"]
         ]
         self.assertTrue(len(sb_edges) >= 1, f"Expected servicebus endpoint edge, got: {sb_edges}")
-        self.assertEqual(sb_edges[0]["target"], "endpoint:sb-dfin-eus2-prd-rman.servicebus.windows.net")
+        self.assertEqual(sb_edges[0]["target"], "endpoint:sb-acme-eus2-prd-main.servicebus.windows.net")
 
     def test_extracts_salesforce_endpoint(self):
         """Finds login.salesforce.com."""
@@ -62,7 +62,7 @@ class TestSettingsExtraction(HiveMindTestCase):
         self.assertTrue(len(sf_edges) >= 1, f"Expected salesforce endpoint edge, got: {sf_edges}")
 
     def test_extracts_auth0_endpoint(self):
-        """Finds prod.dfin.auth0app.com."""
+        """Finds prod.acme.auth0app.com."""
         edges = _extract_from_settings(self.cs_prod, self.repo)
         auth0_edges = [
             e for e in edges

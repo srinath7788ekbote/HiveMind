@@ -172,7 +172,7 @@ sources table listing ALL files cited by ALL agents:
 ## All Sources
 | Agent | File | Repo | Branch |
 |-------|------|------|--------|
-| hivemind-devops | charts/client-service/predemo-values.yaml | newAd_Artifacts | release_26_2 |
+| hivemind-devops | charts/client-service/predemo-values.yaml | acme-artifacts | release_26_2 |
 | hivemind-security | layer_5/secrets_client_service.tf | Eastwood-terraform | main |
 | hivemind-architect | layer_3/aks.tf | Eastwood-terraform | release_26_3 |
 ```
@@ -197,6 +197,15 @@ it were branch-unique, and never drop the `(shared with ...)` suffix.
 - **RULE SC-5**: KB searches MUST include the query string and relevance score
 - **RULE SC-6**: The Team Lead's consolidated table MUST include ALL sources from ALL agents
 - **RULE SC-7**: A response with zero source citations is INVALID — same as hallucination
+- **RULE SC-8**: When citing a specific config key, literal value, code line, or
+  identifier (a version string, a path, an attribute, an env var name, a
+  resource block header, etc.), quote it **exactly as it appears in source** —
+  same characters, same quote style, same casing, same key/value syntax.
+  Describing it in your own words ("the endpoint is set to X") is a fine
+  addition, but never a substitute for the verbatim string when the user's
+  question turns on that specific literal. A paraphrase invites a follow-up
+  question the first answer should have already closed, and it is the
+  difference between "I found the right file" and "I can prove what it says."
 
 ### ❌ BANNED Citation Patterns
 
@@ -215,14 +224,14 @@ use the pattern `repo/path/to/file.ext:L<line>` to enable VS Code click-to-open
 navigation.
 
 Examples:
-  - GOOD: "The approval gate is defined in `dfin-harness/pipelines/deploy-prod.yaml:L87`"
-  - GOOD: "Variable declared in `dfin-terraform/modules/network/main.tf:L42`"
-  - GOOD: "Secret referenced in `dfin-helm/values/production.yaml:L156`"
+  - GOOD: "The approval gate is defined in `acme-harness/pipelines/deploy-prod.yaml:L87`"
+  - GOOD: "Variable declared in `acme-terraform/modules/network/main.tf:L42`"
+  - GOOD: "Secret referenced in `acme-helm/values/production.yaml:L156`"
   - BAD:  "Found in deploy-prod.yaml, the approval gate..."
   - BAD:  "The network module has this variable..."
 
 For HTI structural results, use the node path as a comment:
-  - "`dfin-harness/pipelines/deploy.yaml:L87` (HTI: root.pipeline.stages[3].spec.execution)"
+  - "`acme-harness/pipelines/deploy.yaml:L87` (HTI: root.pipeline.stages[3].spec.execution)"
 
 When exact line numbers are unavailable (e.g., BM25 results without line metadata),
 use the file path without line number: `repo/path/to/file.ext`
@@ -956,7 +965,7 @@ PHASE 2 — PARALLEL DISPATCH (all activated lanes fire simultaneously)
   └───────────────────────────────────────────────────────────────────────────┘
 
   ┌─── SHERLOCK LANE (if service health / pod / OOM / latency / alert) ───────┐
-  │  FIRST: hivemind_sherlock_connect_account(profile_name="DFIN_AD")         │
+  │  FIRST: hivemind_sherlock_connect_account(profile_name="ACME_AD")         │
   │  THEN PARALLEL:                                                            │
   │    hivemind_sherlock_get_service_golden_signals(service_name=...)          │
   │    hivemind_sherlock_get_k8s_health(service_name=..., namespace=...)       │
@@ -1191,18 +1200,18 @@ Instead of slash commands, call the MCP tools directly:
 | User Intent | MCP Tool Call |
 |-------------|---------------|
 | Check system status | `hivemind_get_active_client()` then `hivemind_list_branches(client=...)` |
-| Validate a branch | `hivemind_check_branch(client="dfin", repo="Eastwood-terraform", branch="release_26_1")` |
-| List branches | `hivemind_list_branches(client="dfin")` |
-| Diff two branches | `hivemind_diff_branches(client="dfin", repo="Eastwood-terraform", base="main", compare="release_26_3")` |
-| Trace a secret | `hivemind_get_secret_flow(client="dfin", secret="automation-dev-dbauditservice")` |
-| Check impact | `hivemind_impact_analysis(client="dfin", entity="audit-service")` |
-| Dependency lookup (graph-first) | `hivemind_dependency_query(client="dfin", entity="audit-service", direction="in", depth=2)` |
-| Widen weak retrieval | `hivemind_query_expand(client="dfin", query="how does the app get its db password", variants=["key vault secret database connection string", "spring datasource credentials"])` |
-| Parse a pipeline | `hivemind_get_pipeline(client="dfin", name="deploy_audit")` |
-| Save investigation | `hivemind_save_investigation(client="dfin", service_name="audit-service", incident_type="CrashLoopBackOff", root_cause_summary="...", resolution="...", files_cited="[]", tags="spring-boot,aks")` |
-| Recall past incidents | `hivemind_recall_investigation(client="dfin", query="OOMKilled spring-boot")` |
-| Read a file from repo | `hivemind_read_file(client="dfin", repo="dfin-harness-pipelines", file_path="newad/cd/cd_deploy_env/pipeline.yaml")` |
-| Propose an edit | `hivemind_propose_edit(client="dfin", repo="dfin-harness-pipelines", file_path="...", branch="feat/x", description="...", proposed_changes="...", auto_apply=False)` |
+| Validate a branch | `hivemind_check_branch(client="acme", repo="Eastwood-terraform", branch="release_26_1")` |
+| List branches | `hivemind_list_branches(client="acme")` |
+| Diff two branches | `hivemind_diff_branches(client="acme", repo="Eastwood-terraform", base="main", compare="release_26_3")` |
+| Trace a secret | `hivemind_get_secret_flow(client="acme", secret="automation-dev-dbauditservice")` |
+| Check impact | `hivemind_impact_analysis(client="acme", entity="audit-service")` |
+| Dependency lookup (graph-first) | `hivemind_dependency_query(client="acme", entity="audit-service", direction="in", depth=2)` |
+| Widen weak retrieval | `hivemind_query_expand(client="acme", query="how does the app get its db password", variants=["key vault secret database connection string", "spring datasource credentials"])` |
+| Parse a pipeline | `hivemind_get_pipeline(client="acme", name="deploy_audit")` |
+| Save investigation | `hivemind_save_investigation(client="acme", service_name="audit-service", incident_type="CrashLoopBackOff", root_cause_summary="...", resolution="...", files_cited="[]", tags="spring-boot,aks")` |
+| Recall past incidents | `hivemind_recall_investigation(client="acme", query="OOMKilled spring-boot")` |
+| Read a file from repo | `hivemind_read_file(client="acme", repo="acme-harness-pipelines", file_path="newad/cd/cd_deploy_env/pipeline.yaml")` |
+| Propose an edit | `hivemind_propose_edit(client="acme", repo="acme-harness-pipelines", file_path="...", branch="feat/x", description="...", proposed_changes="...", auto_apply=False)` |
 
 
 ---

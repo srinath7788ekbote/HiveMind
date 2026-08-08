@@ -31,7 +31,7 @@ python tools/get_entity.py --list {type} --client {client}
 
 | Flag | Purpose | Example |
 |------|---------|---------|
-| --client | Override active client | --client dfin |
+| --client | Override active client | --client acme |
 | --type | Filter by entity type | --type pipeline |
 | --list TYPE | List all entities of a type | --list service |
 

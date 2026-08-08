@@ -109,7 +109,7 @@ class TestSaveToGraphDb(HiveMindTestCase):
                 "target": "audit_service",
                 "edge_type": "USES_SERVICE",
                 "file": "pipelines/deploy_audit.yaml",
-                "repo": "dfin-harness-pipelines",
+                "repo": "acme-harness-pipelines",
                 "branch": "main",
             }
         ]
@@ -124,7 +124,7 @@ class TestSaveToGraphDb(HiveMindTestCase):
                 "target": "audit_service",
                 "edge_type": "USES_SERVICE",
                 "file": "pipelines/deploy_audit.yaml",
-                "repo": "dfin-harness-pipelines",
+                "repo": "acme-harness-pipelines",
                 "branch": "main",
             },
             {

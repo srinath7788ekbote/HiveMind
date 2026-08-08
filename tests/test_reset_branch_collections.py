@@ -20,7 +20,7 @@ from scripts.populate_chromadb import _lock_path
 # ---------------------------------------------------------------------------
 
 
-GAIL_LIKE_YAML = """\
+AI_LIKE_YAML = """\
 client_name: c1
 repos:
   - name: services
@@ -41,7 +41,7 @@ default_branch: develop
 def project(tmp_path):
     client_dir = tmp_path / "clients" / "c1"
     client_dir.mkdir(parents=True)
-    (client_dir / "repos.yaml").write_text(GAIL_LIKE_YAML, encoding="utf-8")
+    (client_dir / "repos.yaml").write_text(AI_LIKE_YAML, encoding="utf-8")
     vectors = tmp_path / "memory" / "c1" / "vectors"
     vectors.mkdir(parents=True)
     return tmp_path

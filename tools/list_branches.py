@@ -4,8 +4,8 @@ List Branches — List branches for a repo with tier classification
 Shows all branches, their tiers, last activity, and indexing status.
 
 Usage:
-    python tools/list_branches.py --client dfin --repo Eastwood-terraform
-    python tools/list_branches.py --client dfin --repo all
+    python tools/list_branches.py --client acme --repo Eastwood-terraform
+    python tools/list_branches.py --client acme --repo all
 """
 
 import argparse
@@ -14,6 +14,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 
 def list_branches(client: str, repo: str = "all") -> list:

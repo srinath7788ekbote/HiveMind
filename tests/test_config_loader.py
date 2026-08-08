@@ -209,9 +209,9 @@ class TestLoadClientRepos:
 # 4. Backward-compatibility regression test
 # ---------------------------------------------------------------------------
 
-DFIN_LIKE_CONFIG = textwrap.dedent("""\
-    client_name: dfin
-    display_name: "DFIN"
+SAMPLE_LIKE_CONFIG = textwrap.dedent("""\
+    client_name: acme
+    display_name: "ACME"
 
     shared_branches:
       - main
@@ -221,8 +221,8 @@ DFIN_LIKE_CONFIG = textwrap.dedent("""\
       - release_26_7
 
     repos:
-      - name: dfin-harness-pipelines
-        path: "/fake/dfin-harness-pipelines"
+      - name: acme-harness-pipelines
+        path: "/fake/acme-harness-pipelines"
         type: cicd
         default_branch: main
         description: "Harness pipelines"
@@ -249,14 +249,14 @@ DFIN_LIKE_CONFIG = textwrap.dedent("""\
           - main
         description: "Monitoring"
 
-      - name: Sledgehammer-dfin-sh-settings
+      - name: acme-config-settings
         path: "/fake/sh-settings"
         type: config
         default_branch: develop
         description: "Settings"
 
-      - name: newAd_Artifacts
-        path: "/fake/newAd_Artifacts"
+      - name: acme-artifacts
+        path: "/fake/acme-artifacts"
         type: mixed
         default_branch: main
         description: "Artifacts"
@@ -265,52 +265,52 @@ DFIN_LIKE_CONFIG = textwrap.dedent("""\
 """)
 
 
-class TestDfinBackwardCompatibility:
-    """Regression test: DFIN repos resolve to the SAME branches as before."""
+class TestLegacyBackwardCompatibility:
+    """Regression test: ACME repos resolve to the SAME branches as before."""
 
     @pytest.fixture
-    def dfin_client(self, tmp_path):
-        client_dir = tmp_path / "clients" / "dfin"
+    def acme_client(self, tmp_path):
+        client_dir = tmp_path / "clients" / "acme"
         client_dir.mkdir(parents=True)
-        (client_dir / "repos.yaml").write_text(DFIN_LIKE_CONFIG, encoding="utf-8")
+        (client_dir / "repos.yaml").write_text(SAMPLE_LIKE_CONFIG, encoding="utf-8")
         return tmp_path
 
-    def test_shared_repos_get_full_shared_list(self, dfin_client):
-        config = load_client_config("dfin", project_root=dfin_client)
+    def test_shared_repos_get_full_shared_list(self, acme_client):
+        config = load_client_config("acme", project_root=acme_client)
         repos = {r["name"]: r for r in config["repos"]}
 
         expected_shared = ["main", "release_26_4", "release_26_5", "release_26_6", "release_26_7"]
-        assert repos["dfin-harness-pipelines"]["branches"] == expected_shared
+        assert repos["acme-harness-pipelines"]["branches"] == expected_shared
         assert repos["Eastwood-terraform"]["branches"] == expected_shared
-        assert repos["newAd_Artifacts"]["branches"] == expected_shared
+        assert repos["acme-artifacts"]["branches"] == expected_shared
 
-    def test_settings_repo_replaces_main_with_develop(self, dfin_client):
-        config = load_client_config("dfin", project_root=dfin_client)
+    def test_settings_repo_replaces_main_with_develop(self, acme_client):
+        config = load_client_config("acme", project_root=acme_client)
         repos = {r["name"]: r for r in config["repos"]}
-        assert repos["Sledgehammer-dfin-sh-settings"]["branches"] == [
+        assert repos["acme-config-settings"]["branches"] == [
             "develop", "release_26_4", "release_26_5", "release_26_6", "release_26_7"
         ]
 
-    def test_explicit_branches_repos_unchanged(self, dfin_client):
-        config = load_client_config("dfin", project_root=dfin_client)
+    def test_explicit_branches_repos_unchanged(self, acme_client):
+        config = load_client_config("acme", project_root=acme_client)
         repos = {r["name"]: r for r in config["repos"]}
         assert repos["Global-SRE-Management-Tools"]["branches"] == ["main"]
         assert repos["Global-SRE-Monitoring"]["branches"] == ["main"]
 
-    def test_default_branch_resolution_matches_baseline(self, dfin_client):
-        """Every DFIN repo resolves to the same default as before the change."""
-        config = load_client_config("dfin", project_root=dfin_client)
+    def test_default_branch_resolution_matches_baseline(self, acme_client):
+        """Every ACME repo resolves to the same default as before the change."""
+        config = load_client_config("acme", project_root=acme_client)
         global_default = config.get("default_branch", "main")
         repos = {r["name"]: r for r in config["repos"]}
 
         # Baseline from pre-change analysis:
         expected = {
-            "dfin-harness-pipelines": "main",
+            "acme-harness-pipelines": "main",
             "Eastwood-terraform": "main",
             "Global-SRE-Management-Tools": "main",
             "Global-SRE-Monitoring": "main",
-            "Sledgehammer-dfin-sh-settings": "develop",
-            "newAd_Artifacts": "main",
+            "acme-config-settings": "develop",
+            "acme-artifacts": "main",
         }
 
         for name, expected_branch in expected.items():
@@ -386,8 +386,8 @@ class TestLegacyNoDefaultBranch:
 # ---------------------------------------------------------------------------
 
 ROTATE_YAML = textwrap.dedent("""\
-    client_name: dfin
-    display_name: "DFIN"
+    client_name: acme
+    display_name: "ACME"
 
     shared_branches:
       - main
@@ -396,8 +396,8 @@ ROTATE_YAML = textwrap.dedent("""\
       - release_26_6
 
     repos:
-      - name: dfin-harness-pipelines
-        path: "/fake/dfin-harness-pipelines"
+      - name: acme-harness-pipelines
+        path: "/fake/acme-harness-pipelines"
         type: cicd
         default_branch: main
         description: "Harness pipelines"
@@ -425,19 +425,19 @@ class TestRotateBranchesPreservesDefaultBranch:
 
     @pytest.fixture
     def rotate_client(self, tmp_path):
-        client_dir = tmp_path / "clients" / "dfin"
+        client_dir = tmp_path / "clients" / "acme"
         client_dir.mkdir(parents=True)
         config_path = client_dir / "repos.yaml"
         config_path.write_text(ROTATE_YAML, encoding="utf-8")
         # Create memory dir for cleanup
-        mem = tmp_path / "memory" / "dfin"
+        mem = tmp_path / "memory" / "acme"
         mem.mkdir(parents=True)
         return tmp_path
 
     def test_update_shared_branches_preserves_default_branch(self, rotate_client):
         from scripts.rotate_branches import update_shared_branches_yaml
 
-        config_path = rotate_client / "clients" / "dfin" / "repos.yaml"
+        config_path = rotate_client / "clients" / "acme" / "repos.yaml"
         new_shared = ["main", "release_26_5", "release_26_6", "release_26_7"]
 
         update_shared_branches_yaml(config_path, new_shared)
@@ -462,10 +462,10 @@ class TestRotateBranchesPreservesDefaultBranch:
 
         with patch("scripts.rotate_branches.subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=0, stdout=ls_output)
-            code = rotate("dfin", keep=3, project_root=rotate_client)
+            code = rotate("acme", keep=3, project_root=rotate_client)
 
         assert code == 0
-        text = (rotate_client / "clients" / "dfin" / "repos.yaml").read_text()
+        text = (rotate_client / "clients" / "acme" / "repos.yaml").read_text()
         # Both default_branch values must survive rotation
         assert "default_branch: main" in text
         assert "default_branch: develop" in text

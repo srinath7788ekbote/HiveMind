@@ -25,7 +25,7 @@ python tools/query_graph.py "{entity}" --client {client}
 
 | Flag | Purpose | Example |
 |------|---------|---------|
-| --client | Override active client | --client dfin |
+| --client | Override active client | --client acme |
 | --direction | Traversal direction | --direction out |
 | --depth | How many hops to traverse | --depth 3 |
 | --branch | Filter by branch | --branch develop |

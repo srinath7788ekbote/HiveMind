@@ -31,7 +31,7 @@ python tools/diff_branches.py "{branch1}" "{branch2}" "{file_path}" --client {cl
 
 | Flag | Purpose | Example |
 |------|---------|---------|
-| --client | Override active client | --client dfin |
+| --client | Override active client | --client acme |
 | --repo | Diff specific repo only | --repo terraform-infra |
 
 ## Output

@@ -5,8 +5,8 @@ Given a changed file or entity, traces all downstream dependencies
 to show what would be affected by the change.
 
 Usage:
-    python tools/impact_analysis.py --client dfin --file "layer_01_keyvaults/main.tf" --repo Eastwood-terraform
-    python tools/impact_analysis.py --client dfin --entity "audit-service" --branch main
+    python tools/impact_analysis.py --client acme --file "layer_01_keyvaults/main.tf" --repo Eastwood-terraform
+    python tools/impact_analysis.py --client acme --entity "audit-service" --branch main
 """
 
 import argparse
@@ -17,6 +17,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 
 def impact_analysis(

@@ -5,9 +5,9 @@ Reads the client's repos.yaml, clones/pulls repos, runs discovery,
 extracts relationships, embeds chunks, and builds the profile.
 
 Usage:
-    python ingest/crawl_repos.py --client dfin --config clients/dfin/repos.yaml
-    python ingest/crawl_repos.py --client dfin --config clients/dfin/repos.yaml --branch develop
-    python ingest/crawl_repos.py --client dfin --config clients/dfin/repos.yaml --incremental
+    python ingest/crawl_repos.py --client acme --config clients/acme/repos.yaml
+    python ingest/crawl_repos.py --client acme --config clients/acme/repos.yaml --branch develop
+    python ingest/crawl_repos.py --client acme --config clients/acme/repos.yaml --incremental
 """
 
 import argparse
@@ -425,7 +425,7 @@ def crawl(
 
 def main():
     parser = argparse.ArgumentParser(description="HiveMind Repo Crawler — ingest repositories")
-    parser.add_argument("--client", required=True, help="Client name (e.g., dfin)")
+    parser.add_argument("--client", required=True, help="Client name (e.g., acme)")
     parser.add_argument("--config", required=True, help="Path to repos.yaml config file")
     parser.add_argument("--branch", action="append", dest="branches", help="Specific branch(es) to index")
     parser.add_argument("--incremental", action="store_true", help="Only update changed files")

@@ -116,7 +116,7 @@ class HiveMindTestCase(unittest.TestCase):
         if entities_dict is None:
             entities_dict = {
                 "files": [
-                    {"path": "pipelines/deploy_audit.yaml", "type": "pipeline", "repo": "dfin-harness-pipelines", "branch": "main"},
+                    {"path": "pipelines/deploy_audit.yaml", "type": "pipeline", "repo": "acme-harness-pipelines", "branch": "main"},
                     {"path": "layer_01_keyvaults/main.tf", "type": "terraform", "repo": "Eastwood-terraform", "branch": "main"},
                     {"path": "charts/audit-service/values.yaml", "type": "helm_values", "repo": "Eastwood-helm", "branch": "main"},
                 ],
@@ -146,7 +146,7 @@ class HiveMindTestCase(unittest.TestCase):
                     "text": "pipeline deploy audit service to dev environment using rollout_k8s template",
                     "metadata": {
                         "file": "pipelines/deploy_audit.yaml",
-                        "repo": "dfin-harness-pipelines",
+                        "repo": "acme-harness-pipelines",
                         "type": "pipeline",
                         "branch": "main",
                     },

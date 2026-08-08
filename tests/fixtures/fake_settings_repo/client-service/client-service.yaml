@@ -6,9 +6,9 @@ consumer:
   filings-analysis-service:
     servicebus:
       enabled: true
-      endpoint: sb-dfin-eus2-npd-foxt.servicebus.windows.net
-      topicName: gail-ad-qa
-      subscriptionName: gail-ad-local-sub
+      endpoint: sb-acme-eus2-npd-dev.servicebus.windows.net
+      topicName: acme-ai-qa
+      subscriptionName: acme-ai-local-sub
 security:
   oauth2:
     salesforce:

@@ -25,7 +25,7 @@ python tools/list_branches.py --client {client}
 
 | Flag | Purpose | Example |
 |------|---------|---------|
-| --client | Override active client | --client dfin |
+| --client | Override active client | --client acme |
 | --repo | List branches for specific repo | --repo terraform-infra |
 
 ## Output

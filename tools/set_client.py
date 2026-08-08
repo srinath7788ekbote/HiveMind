@@ -5,8 +5,8 @@ Writes/updates the active client marker so all tools know which
 client's repos and memory to operate on.
 
 Usage:
-    python tools/set_client.py dfin
-    python tools/set_client.py --client dfin
+    python tools/set_client.py acme
+    python tools/set_client.py --client acme
     python tools/set_client.py --list
 """
 
@@ -16,6 +16,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 
 def get_active_client() -> str:

@@ -100,6 +100,134 @@ class TestReadFileKBLookup(unittest.TestCase):
         self.assertGreater(result["kb_chunks_found"], 0)
 
 
+class TestReadFromDiskBranchSafety(unittest.TestCase):
+    """_read_from_disk must never substitute working-tree content for a
+    requested branch when `git show` fails.
+
+    Regression coverage for a bug where a failed/timed-out `git show
+    <branch>:<path>` silently fell through to reading whatever branch
+    happened to be checked out on disk at that moment, then labeled that
+    unrelated content as `source_branch: <branch>` -- misattributing
+    wrong-branch (or wrong-commit) content as verified-from-that-branch
+    with no way for the caller to detect the substitution.
+    """
+
+    @patch("tools.read_file.ensure_within_repo")
+    @patch("tools.read_file.validate_ref")
+    @patch("tools.read_file.subprocess.run")
+    def test_git_show_failure_returns_error_not_working_tree_content(
+        self, mock_run, mock_validate, mock_ensure
+    ):
+        from tools.read_file import _read_from_disk
+
+        mock_ensure.return_value = Path("/fake/repo/file.cs")
+        mock_validate.return_value = None
+        mock_run.return_value = MagicMock(
+            returncode=128, stdout="", stderr="fatal: invalid object name 'release_26_9'"
+        )
+
+        result = _read_from_disk("/fake/repo", "file.cs", branch="release_26_9")
+
+        self.assertIn("error", result)
+        self.assertNotIn("content", result)
+        self.assertIn("release_26_9", result["error"])
+
+    @patch("tools.read_file.ensure_within_repo")
+    @patch("tools.read_file.validate_ref")
+    @patch("tools.read_file.subprocess.run")
+    def test_git_show_timeout_returns_error_not_working_tree_content(
+        self, mock_run, mock_validate, mock_ensure
+    ):
+        import subprocess as subprocess_module
+        from tools.read_file import _read_from_disk
+
+        mock_ensure.return_value = Path("/fake/repo/file.cs")
+        mock_validate.return_value = None
+        mock_run.side_effect = subprocess_module.TimeoutExpired(cmd="git show", timeout=60)
+
+        result = _read_from_disk("/fake/repo", "file.cs", branch="release_26_9")
+
+        self.assertIn("error", result)
+        self.assertNotIn("content", result)
+        self.assertIn("timed out", result["error"])
+
+    @patch("tools.read_file.ensure_within_repo")
+    @patch("tools.read_file.validate_ref")
+    @patch("tools.read_file.subprocess.run")
+    def test_git_show_success_returns_branch_content(
+        self, mock_run, mock_validate, mock_ensure
+    ):
+        from tools.read_file import _read_from_disk
+
+        mock_ensure.return_value = Path("/fake/repo/file.cs")
+        mock_validate.return_value = None
+        mock_run.return_value = MagicMock(returncode=0, stdout="public class Foo {}\n", stderr="")
+
+        result = _read_from_disk("/fake/repo", "file.cs", branch="release_26_9")
+
+        self.assertNotIn("error", result)
+        self.assertEqual(result["source_branch"], "release_26_9")
+        self.assertIn("public class Foo", result["content"])
+
+    @patch("tools.read_file.ensure_within_repo")
+    def test_no_branch_still_reads_working_tree(self, mock_ensure):
+        """branch=None is the one legitimate case for a working-tree read."""
+        from tools.read_file import _read_from_disk
+
+        with tempfile.TemporaryDirectory() as tmp:
+            file_path = Path(tmp) / "file.txt"
+            file_path.write_text("working tree content", encoding="utf-8")
+            mock_ensure.return_value = file_path
+
+            result = _read_from_disk(tmp, "file.txt", branch=None)
+
+            self.assertNotIn("error", result)
+            self.assertEqual(result["content"], "working tree content")
+            self.assertEqual(result["source_branch"], "working-tree")
+
+
+class TestReadFileNumberedOutput(unittest.TestCase):
+    """numbered=True prefixes content lines with 1-based line numbers so
+    callers can cite exact line ranges in benchmark evidence."""
+
+    @patch("tools.read_file.query_memory")
+    @patch("tools.read_file._find_repo_path")
+    @patch("tools.read_file._read_from_disk")
+    def test_numbered_output_prefixes_line_numbers(self, mock_disk, mock_repo, mock_qm):
+        from tools.read_file import read_file
+
+        mock_qm.return_value = []
+        mock_repo.return_value = "/fake/repo"
+        mock_disk.return_value = {
+            "content": "first line\nsecond line",
+            "line_count": 2, "size_bytes": 21, "source_branch": "main",
+        }
+
+        result = read_file(client="c", repo="r", file_path="f.txt",
+                           branch="main", numbered=True)
+
+        lines = result["content"].split("\n")
+        self.assertIn("1\tfirst line", lines[0])
+        self.assertIn("2\tsecond line", lines[1])
+
+    @patch("tools.read_file.query_memory")
+    @patch("tools.read_file._find_repo_path")
+    @patch("tools.read_file._read_from_disk")
+    def test_default_output_is_unnumbered(self, mock_disk, mock_repo, mock_qm):
+        from tools.read_file import read_file
+
+        mock_qm.return_value = []
+        mock_repo.return_value = "/fake/repo"
+        mock_disk.return_value = {
+            "content": "first line\nsecond line",
+            "line_count": 2, "size_bytes": 21, "source_branch": "main",
+        }
+
+        result = read_file(client="c", repo="r", file_path="f.txt", branch="main")
+
+        self.assertEqual(result["content"], "first line\nsecond line")
+
+
 class TestReadFileErrorHandling(unittest.TestCase):
     """Test read_file error handling."""
 

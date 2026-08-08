@@ -46,6 +46,27 @@ memory/*
 benchmarks/results_*.md
 
 # ============================================
+# SENSITIVE — Strict benchmark client data
+# ============================================
+# The strict-benchmark FRAMEWORK is client-agnostic and safe to commit
+# (benchmarks/strict/*.py, benchmarks/run_strict_benchmark.py, tests).
+# Everything below is client-specific by construction and must stay local:
+#   data/    → gold answer keys: real repo names, file paths, commit SHAs,
+#              and verbatim client config values (URLs, registries, IDs)
+#   runs/    → candidate/judge artifacts quoting client source code
+#   generator + per-client question sets → hardcoded client repos/markers
+benchmarks/strict/data/
+benchmarks/strict/runs/
+scripts/generate_strict_gold.py
+benchmarks/questions_acme_ai.py
+benchmarks/questions_v2.py
+
+# ============================================
+# Local design notes (reference real client repos/branches)
+# ============================================
+docs/superpowers/
+
+# ============================================
 # HTI (HiveMind Tree Intelligence)
 # ============================================
 hivemind_mcp/hti/__pycache__/

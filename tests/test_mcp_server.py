@@ -155,13 +155,13 @@ class TestGetActiveClientTool(unittest.TestCase):
         """get_active_client returns the client name from active_client.txt."""
         from hivemind_mcp.hivemind_server import hivemind_get_active_client
         # Patch the file path (canonical home: hivemind_mcp.tools.common)
-        self.client_file.write_text("dfin\n", encoding="utf-8")
+        self.client_file.write_text("acme\n", encoding="utf-8")
         import hivemind_mcp.tools.common as common
         original = common.ACTIVE_CLIENT_FILE
         common.ACTIVE_CLIENT_FILE = self.client_file
         try:
             result = json.loads(asyncio.run(hivemind_get_active_client()))
-            self.assertEqual(result["client"], "dfin")
+            self.assertEqual(result["client"], "acme")
         finally:
             common.ACTIVE_CLIENT_FILE = original
 

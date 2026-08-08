@@ -5,8 +5,8 @@ Extracts stages, steps, templates, services, environments, variables,
 and infrastructure references from a Harness pipeline YAML.
 
 Usage:
-    python tools/get_pipeline.py --client dfin --name "deploy-audit-service"
-    python tools/get_pipeline.py --client dfin --file "pipelines/deploy_audit.yaml" --repo dfin-harness-pipelines
+    python tools/get_pipeline.py --client acme --name "deploy-audit-service"
+    python tools/get_pipeline.py --client acme --file "pipelines/deploy_audit.yaml" --repo acme-harness-pipelines
 """
 
 import argparse
@@ -16,6 +16,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 
 def get_pipeline(client: str, name: str = None, file: str = None, repo: str = None, branch: str = None) -> dict:

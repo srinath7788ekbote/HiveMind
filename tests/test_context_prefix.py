@@ -30,11 +30,11 @@ class TestBuildContextPrefix(unittest.TestCase):
     def test_harness_stage(self):
         prefix = build_context_prefix(_chunk(
             chunk_type="harness_stage", stage_name="deploy_dev",
-            file_path="pipelines/cd.yaml", repo="dfin-harness-pipelines",
+            file_path="pipelines/cd.yaml", repo="acme-harness-pipelines",
         ))
         self.assertIn("deploy_dev", prefix)
         self.assertIn("pipelines/cd.yaml", prefix)
-        self.assertIn("dfin-harness-pipelines", prefix)
+        self.assertIn("acme-harness-pipelines", prefix)
         self.assertIn("Harness pipeline", prefix)
 
     def test_terraform_block(self):

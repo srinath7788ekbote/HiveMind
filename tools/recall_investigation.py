@@ -5,9 +5,9 @@ Searches the investigation memory using BM25 (consistent with
 query_memory.py) to find past investigations matching a query.
 
 Usage:
-    python tools/recall_investigation.py --client dfin --query "tagging-service startup failure"
-    python tools/recall_investigation.py --client dfin --query "OOMKilled" --incident_type OOMKilled
-    python tools/recall_investigation.py --client dfin --query "spring bean" --service tagging-service
+    python tools/recall_investigation.py --client acme --query "tagging-service startup failure"
+    python tools/recall_investigation.py --client acme --query "OOMKilled" --incident_type OOMKilled
+    python tools/recall_investigation.py --client acme --query "spring bean" --service tagging-service
 """
 
 import argparse
@@ -18,6 +18,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 
 def _tokenize(text: str) -> list[str]:
@@ -61,7 +66,7 @@ def recall_investigation(
     Search past saved investigations for similar incidents.
 
     Args:
-        client: Client name (e.g. "dfin").
+        client: Client name (e.g. "acme").
         query: Search query text.
         service_name: Optional exact-match filter on service name.
         incident_type: Optional exact-match filter on incident type.

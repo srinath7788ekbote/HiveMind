@@ -25,7 +25,7 @@ python tools/query_memory.py "{query}" --client {client}
 
 | Flag | Purpose | Example |
 |------|---------|---------|
-| --client | Override active client | --client dfin |
+| --client | Override active client | --client acme |
 | --branch | Filter by branch | --branch release_26_1 |
 | --filter_type | Filter by file type | --filter_type pipeline |
 | --top | Number of results | --top 10 |

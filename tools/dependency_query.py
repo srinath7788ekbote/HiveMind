@@ -16,8 +16,8 @@ results but says so explicitly (primary_source: "vector_fallback") so
 the calling agent treats the answer as unconfirmed dependency data.
 
 Usage:
-    python tools/dependency_query.py --client dfin --entity "audit-service"
-    python tools/dependency_query.py --client dfin --entity "rollout_k8s" --direction in --depth 2
+    python tools/dependency_query.py --client acme --entity "audit-service"
+    python tools/dependency_query.py --client acme --entity "rollout_k8s" --direction in --depth 2
 """
 
 import argparse
@@ -26,6 +26,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 from tools.query_graph import query_graph
 from tools.query_memory import query_memory

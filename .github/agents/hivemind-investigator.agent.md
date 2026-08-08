@@ -168,7 +168,7 @@ through team-lead. Use this for focused, scoped questions:
 ### Delegation format:
 When invoking a subagent, pass a focused task description:
 "Check the secret lifecycle for azure-keyvault-secret-xyz referenced
-in dfin-helm/values/production.yaml:L156. Report: secret source,
+in acme-helm/values/production.yaml:L156. Report: secret source,
 rotation policy, and any exposed references."
 
 Do NOT pass your entire investigation context. The subagent gets
@@ -325,17 +325,17 @@ AFTER your investigation:
 
 ---
 
-## DFIN REPO COVERAGE RULE (mandatory)
+## ACME REPO COVERAGE RULE (mandatory)
 
-Always check ALL 7 DFIN repos for relevance before declaring
+Always check ALL 7 ACME repos for relevance before declaring
 a repo not relevant. Current behavior sometimes skips repos.
 
 Repos to ALWAYS consider:
-1. **dfin-harness-pipelines** — CI/CD pipeline definitions
-2. **newAd_Artifacts** — Helm charts, Dockerfiles, service source
+1. **acme-harness-pipelines** — CI/CD pipeline definitions
+2. **acme-artifacts** — Helm charts, Dockerfiles, service source
 3. **Eastwood-terraform** — Infrastructure as code, all layers
-4. **Sledgehammer-dfin-sh-devops** — Sledgehammer infra services
-5. **Sledgehammer-asb-management** — Azure Service Bus management
+4. **acme-devops** — acme-platform infra services
+5. **acme-asb-management** — Azure Service Bus management
 6. **Global-SRE-Management-Tools** — Cross-cutting SRE tooling
 7. **Global-SRE-Monitoring** — Monitoring dashboards and alerts
 

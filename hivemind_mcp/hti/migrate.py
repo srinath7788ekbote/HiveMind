@@ -1,8 +1,8 @@
 """HTI Schema Migration — Apply HTI tables to SQLite database.
 
 Usage:
-    python hivemind_mcp/hti/migrate.py --client dfin
-    python hivemind_mcp/hti/migrate.py --client dfin --verify
+    python hivemind_mcp/hti/migrate.py --client acme
+    python hivemind_mcp/hti/migrate.py --client acme --verify
 """
 
 import argparse
@@ -98,7 +98,7 @@ def verify(client: str, project_root: Path = None) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description="HTI Schema Migration")
-    parser.add_argument("--client", required=True, help="Client name (e.g., dfin)")
+    parser.add_argument("--client", required=True, help="Client name (e.g., acme)")
     parser.add_argument("--verify", action="store_true", help="Verify schema only")
     args = parser.parse_args()
 

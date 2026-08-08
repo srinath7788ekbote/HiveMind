@@ -271,9 +271,9 @@ AFTER your investigation:
 
 ---
 
-## Standard DFIN Blast Radius Patterns
+## Standard ACME Blast Radius Patterns
 
-When calculating blast radius for DFIN, always account for these
+When calculating blast radius for ACME, always account for these
 known shared-resource patterns:
 
 ### Shared K8s Secrets (blast radius = ALL services)

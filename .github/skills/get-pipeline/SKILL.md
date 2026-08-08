@@ -25,7 +25,7 @@ python tools/get_pipeline.py "{pipeline_name}" --client {client}
 
 | Flag | Purpose | Example |
 |------|---------|---------|
-| --client | Override active client | --client dfin |
+| --client | Override active client | --client acme |
 | --branch | Look at specific branch version | --branch release_26_1 |
 
 ## Output

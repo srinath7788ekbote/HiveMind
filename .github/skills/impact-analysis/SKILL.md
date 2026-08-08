@@ -26,7 +26,7 @@ python tools/impact_analysis.py "{entity}" --client {client}
 
 | Flag | Purpose | Example |
 |------|---------|---------|
-| --client | Override active client | --client dfin |
+| --client | Override active client | --client acme |
 | --depth | Max traversal depth | --depth 3 |
 | --branch | Filter by branch | --branch develop |
 

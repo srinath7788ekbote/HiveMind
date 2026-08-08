@@ -25,7 +25,7 @@ python tools/search_files.py "{pattern}" --client {client}
 
 | Flag | Purpose | Example |
 |------|---------|---------|
-| --client | Override active client | --client dfin |
+| --client | Override active client | --client acme |
 | --repo | Search specific repo only | --repo terraform-infra |
 | --ext | Filter by file extension | --ext tf |
 | --max | Maximum results | --max 20 |

@@ -5,8 +5,8 @@ Provides a structured diff between branches, categorizing changes
 by type (pipeline, terraform, helm, etc.) and showing impact.
 
 Usage:
-    python tools/diff_branches.py --client dfin --repo Eastwood-terraform --base main --compare develop
-    python tools/diff_branches.py --client dfin --repo dfin-harness-pipelines --base main --compare feature/new-svc
+    python tools/diff_branches.py --client acme --repo Eastwood-terraform --base main --compare develop
+    python tools/diff_branches.py --client acme --repo acme-harness-pipelines --base main --compare feature/new-svc
 """
 
 import argparse
@@ -15,6 +15,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 
 def diff_branches(

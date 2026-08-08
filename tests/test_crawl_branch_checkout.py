@@ -219,7 +219,7 @@ class TestCheckoutSafety:
         assert get_current_branch(str(crawl_env["repo"])) == "main"
 
     def test_remote_only_branch_checked_out_via_tracking(self, crawl_env):
-        """Branches existing only as origin/<branch> (cloned repos, the gail
+        """Branches existing only as origin/<branch> (cloned repos, the acme-ai
         topology) are checked out via git's tracking-branch DWIM."""
         origin = crawl_env["repo"]
         clone = crawl_env["root"] / "clonerepo"

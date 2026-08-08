@@ -43,7 +43,7 @@ Optional filters:
 
 | Flag | Purpose | Example |
 |------|---------|---------|
-| --client | Client name | --client dfin |
+| --client | Client name | --client acme |
 | --query | Search query | --query "spring bean init failure" |
 | --service | Filter by service | --service tagging-service |
 | --incident_type | Filter by type | --incident_type CrashLoopBackOff |
@@ -101,7 +101,7 @@ When recalling past investigations, present results as:
   search-service pod. tagging-service recovered automatically.
 - **Tags:** spring-boot, bean-init, dependency, search-service
 - **Files:**
-  - `charts/tagging-service/templates/deployment.yaml` [repo: newAd_Artifacts, branch: release_26_2]
+  - `charts/tagging-service/templates/deployment.yaml` [repo: acme-artifacts, branch: release_26_2]
 ```
 
 ## MCP tool names

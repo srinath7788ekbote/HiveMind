@@ -453,12 +453,12 @@ class TestFormatSummary(unittest.TestCase):
         result = {
             "branch_created": "feat/test",
             "file_written": "test.yaml",
-            "repo_name": "dfin-harness-pipelines",
+            "repo_name": "acme-harness-pipelines",
             "repo_path": "C:\\fake",
             "source_branch": "main",
         }
         summary = format_summary(result)
-        self.assertIn("dfin-harness-pipelines", summary)
+        self.assertIn("acme-harness-pipelines", summary)
 
     def test_summary_contains_review_instruction(self):
         result = {

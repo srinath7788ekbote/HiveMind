@@ -104,7 +104,7 @@ endif
 # with rebuild-branches/sync.)
 crawl:
 ifndef CLIENT
-	@echo ERROR: CLIENT is required. Usage: make crawl CLIENT=dfin
+	@echo ERROR: CLIENT is required. Usage: make crawl CLIENT=acme
 	@exit /b 1
 else
 	@.venv\Scripts\python ingest\crawl_repos.py --client $(CLIENT) --config clients\$(CLIENT)\repos.yaml --chunks-only --verbose
@@ -299,11 +299,11 @@ verify:
 QUERY ?=
 recall:
 ifndef CLIENT
-	@echo ERROR: CLIENT is required. Usage: make recall CLIENT=dfin QUERY="tagging-service"
+	@echo ERROR: CLIENT is required. Usage: make recall CLIENT=acme QUERY="tagging-service"
 	@exit /b 1
 else
 ifndef QUERY
-	@echo ERROR: QUERY is required. Usage: make recall CLIENT=dfin QUERY="tagging-service"
+	@echo ERROR: QUERY is required. Usage: make recall CLIENT=acme QUERY="tagging-service"
 	@exit /b 1
 else
 	@.venv\Scripts\python tools\recall_investigation.py --client $(CLIENT) --query "$(QUERY)"
@@ -372,7 +372,7 @@ stop:
 # ── hti-migrate ──────────────────────────────────────────
 hti-migrate:
 ifndef CLIENT
-	@echo ERROR: CLIENT is required. Usage: make hti-migrate CLIENT=dfin
+	@echo ERROR: CLIENT is required. Usage: make hti-migrate CLIENT=acme
 	@exit /b 1
 else
 	@.venv\Scripts\python hivemind_mcp\hti\migrate.py --client $(CLIENT)
@@ -402,7 +402,7 @@ hti-status:
 # ── hti-setup ────────────────────────────────────────────
 hti-setup:
 ifndef CLIENT
-	@echo ERROR: CLIENT is required. Usage: make hti-setup CLIENT=dfin
+	@echo ERROR: CLIENT is required. Usage: make hti-setup CLIENT=acme
 	@exit /b 1
 else
 	@$(MAKE) hti-migrate CLIENT=$(CLIENT)
@@ -411,22 +411,22 @@ endif
 
 # ── benchmark ────────────────────────────────────────────
 benchmark:
-	@.venv\Scripts\python benchmarks\run_benchmark.py --version v2 --verbose
+	@.venv\Scripts\python benchmarks\run_benchmark.py --version v1 --verbose
 
 benchmark-v1:
 	@.venv\Scripts\python benchmarks\run_benchmark.py --version v1 --verbose
 
-# GAIL (dfin_gail_ai) benchmark — 30 questions from the 5 gail repos
-benchmark-gail:
-	@.venv\Scripts\python benchmarks\run_benchmark.py --version gail --verbose --output benchmarks\results_gail.md
+# ACME_AI (acme_ai) benchmark — 30 questions from the 5 acme-ai repos
+benchmark-acme-ai:
+	@.venv\Scripts\python benchmarks\run_benchmark.py --version acme_ai --verbose --output benchmarks\results_acme_ai.md
 	@echo.
-	@echo  Report saved to benchmarks\results_gail.md
+	@echo  Report saved to benchmarks\results_acme_ai.md
 
 benchmark-quick:
-	@.venv\Scripts\python benchmarks\run_benchmark.py --version v2 --verbose --category A
+	@.venv\Scripts\python benchmarks\run_benchmark.py --version v1 --verbose --category A
 
 benchmark-report:
-	@.venv\Scripts\python benchmarks\run_benchmark.py --version v2 --verbose --output benchmarks\results.md
+	@.venv\Scripts\python benchmarks\run_benchmark.py --version v1 --verbose --output benchmarks\results.md
 	@echo.
 	@echo  Report saved to benchmarks\results.md
 
@@ -464,7 +464,7 @@ endif
 # embeddings from them (branch-delta), so only real differences embed.
 rebuild-branches:
 ifndef CLIENT
-	@echo ERROR: CLIENT is required. Usage: make rebuild-branches CLIENT=dfin_gail_ai
+	@echo ERROR: CLIENT is required. Usage: make rebuild-branches CLIENT=acme_ai
 	@exit /b 1
 else
 	@echo.

@@ -335,7 +335,7 @@ For DEPENDENCY intent, fire `hivemind_dependency_query` FIRST (graph-first,
 vector-second) instead of query_memory — see the intent routing above.
 
 All tools are available as MCP tools — call them directly by name (e.g.
-`hivemind_query_memory(client="dfin", query="...")`).
+`hivemind_query_memory(client="acme", query="...")`).
 Do NOT use slash commands or the VS Code extension participant.
 
 ## 🔄 PRE-INVESTIGATION FRESHNESS CHECK (mandatory first step)
@@ -345,7 +345,7 @@ For EVERY investigation involving client repos:
 **STEP 1** — Call `hivemind_ensure_fresh` FIRST:
 ```
 hivemind_ensure_fresh(
-  client="dfin",
+  client="acme",
   repos="<comma-separated repos relevant to query>",
   branches="<comma-separated branches relevant to query>"
 )
@@ -433,7 +433,7 @@ consolidated sources table listing ALL files cited by ALL agents:
 ## All Sources
 | Agent | File | Repo | Branch |
 |-------|------|------|--------|
-| hivemind-devops | charts/client-service/predemo-values.yaml | newAd_Artifacts | release_26_2 |
+| hivemind-devops | charts/client-service/predemo-values.yaml | acme-artifacts | release_26_2 |
 | hivemind-security | layer_5/secrets_client_service.tf | Eastwood-terraform | main |
 | hivemind-architect | layer_3/aks.tf | Eastwood-terraform | release_26_3 |
 ```
@@ -656,7 +656,7 @@ SEARCH COVERAGE STATUS:
 - Terraform layer_5 secrets: [COVERED / NOT YET]
 - Harness pipelines: [COVERED / NOT YET]
 - Global-SRE-Management-Tools: [COVERED / NOT YET]
-- Sledgehammer repos: [COVERED / NOT YET]
+- acme-platform repos: [COVERED / NOT YET]
 
 FINDINGS SO FAR:
 - [finding]: [confidence: HIGH/MEDIUM/LOW]

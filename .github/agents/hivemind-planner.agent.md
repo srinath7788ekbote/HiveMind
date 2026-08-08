@@ -122,7 +122,7 @@ through team-lead. Use this for focused, scoped questions:
 When invoking a subagent, pass a focused task description:
 "Validate that pipeline deploy-client-service supports blue-green
 deployment as specified in step 4 of this runbook. Check stage
-configuration in dfin-harness/pipelines/deploy-client.yaml."
+configuration in acme-harness/pipelines/deploy-client.yaml."
 
 Do NOT pass your entire investigation context. The subagent gets
 isolated context — pass only the specific question and relevant files.

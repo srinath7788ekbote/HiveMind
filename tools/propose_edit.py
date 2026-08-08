@@ -6,11 +6,11 @@ applies the change to non-protected branches.  Never git adds, commits,
 or pushes — the user reviews and does that manually.
 
 Usage:
-    python tools/propose_edit.py --client dfin --repo dfin-harness-pipelines \\
+    python tools/propose_edit.py --client acme --repo acme-harness-pipelines \\
         --file newad/cd/cd_deploy_env/pipeline.yaml --branch feat/add-parsers \\
         --description "Add parser stages to deployment" --auto-apply
 
-    python tools/propose_edit.py --client dfin --repo Eastwood-terraform \\
+    python tools/propose_edit.py --client acme --repo Eastwood-terraform \\
         --file layer_5/secrets.tf --branch main \\
         --description "Add new secret" --changes "full file content here"
 """
@@ -112,7 +112,7 @@ def propose_edit(
     Propose or apply an edit to a file in a repo.
 
     Args:
-        client: Client name (e.g., 'dfin').
+        client: Client name (e.g., 'acme').
         repo: Repository name.
         file_path: Path within the repo.
         branch: Target branch for the edit.
@@ -247,7 +247,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Propose or apply an edit to a file in a repo."
     )
-    parser.add_argument("--client", required=True, help="Client name (e.g., dfin)")
+    parser.add_argument("--client", required=True, help="Client name (e.g., acme)")
     parser.add_argument("--repo", required=True, help="Repository name")
     parser.add_argument("--file", required=True, help="File path within the repo")
     parser.add_argument("--branch", required=True, help="Target branch")

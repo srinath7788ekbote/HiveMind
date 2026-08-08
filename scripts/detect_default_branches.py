@@ -8,8 +8,8 @@ repos that don't already have the key set.
 This is a one-time helper. It is NEVER run automatically in nightly sync.
 
 Usage:
-    python scripts/detect_default_branches.py --client dfin_gail_ai
-    python scripts/detect_default_branches.py --client dfin --dry-run
+    python scripts/detect_default_branches.py --client <client>
+    python scripts/detect_default_branches.py --client <client> --dry-run
 """
 
 import argparse
@@ -194,7 +194,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Detect remote default branches and write to repos.yaml",
     )
-    parser.add_argument("--client", required=True, help="Client name (e.g., dfin_gail_ai)")
+    parser.add_argument("--client", required=True, help="Client name (e.g., acme_prod)")
     parser.add_argument("--dry-run", action="store_true",
                         help="Show what would happen without making changes")
     args = parser.parse_args()

@@ -22,7 +22,7 @@ passed, in which case any warning exits 1 (scriptable health gate).
 
 Usage:
     python scripts/doctor.py                 # all clients
-    python scripts/doctor.py --client dfin   # one client
+    python scripts/doctor.py --client acme   # one client
     python scripts/doctor.py --strict        # exit 1 on any warning
 """
 
@@ -122,6 +122,40 @@ def _embedding_stamp(mem: Path) -> str | None:
     return stamp
 
 
+def _embedding_gaps(client: str, mem: Path) -> list[str]:
+    """Collection names that sync_state.json expects but that have no
+    ChromaDB collection at all -- a lightweight, list_collections()-only
+    check (no JSON chunk loading, no per-collection count()) so it stays
+    cheap enough to run on every `doctor` invocation.
+
+    Catches fully-missing collections (chunks extracted, never embedded --
+    e.g. an interrupted `populate_chromadb.py` run). It deliberately does
+    NOT flag a collection just because it has few/zero *own* chunks: a
+    branch-overlay collection legitimately has 0 own chunks when that
+    branch is byte-identical to its base branch (all content is served
+    `via` the base). Nor does it catch partially-incomplete collections
+    (some but not all chunks embedded); both of those need the JSON chunk
+    counts and are left to
+    `python scripts/populate_chromadb.py --verify --client <client>`.
+    """
+    vectors_dir = mem / "vectors"
+    if not vectors_dir.exists():
+        return []
+    ages = _sync_ages(mem)
+    if not ages:
+        return []
+    expected = {key.replace("/", "_") for key, _ in ages}
+
+    try:
+        import chromadb
+        db = chromadb.PersistentClient(path=str(vectors_dir))
+        existing = {c.name if hasattr(c, "name") else str(c) for c in db.list_collections()}
+    except Exception:
+        return []
+
+    return sorted(expected - existing)
+
+
 def client_report(client: str) -> dict:
     """Collect health metrics + warnings for one client."""
     mem = PROJECT_ROOT / "memory" / client
@@ -200,6 +234,18 @@ def client_report(client: str) -> dict:
                 f"{preview}")
     else:
         lines.append("sync: no sync_state.json")
+
+    # Embedding completeness (cheap existence check; skip mid-populate)
+    if not populating:
+        gaps = _embedding_gaps(client, mem)
+        if gaps:
+            preview = ", ".join(gaps[:5])
+            warnings.append(
+                f"{len(gaps)} synced repo/branch(es) have NO ChromaDB collection "
+                f"at all (extracted but never embedded): {preview} — run "
+                f"`python scripts/populate_chromadb.py --client {client} "
+                f"--collections {' '.join(gaps[:5])}` to fill just these, or "
+                f"`--verify` first for the full incomplete/missing picture")
 
     # BM25 FTS index
     fts = mem / "vectors" / "bm25_fts.sqlite3"

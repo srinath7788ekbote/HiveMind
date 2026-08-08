@@ -5,10 +5,10 @@ Searches the vector store (ChromaDB or JSON fallback) for chunks
 semantically similar to the query.
 
 Usage:
-    python tools/query_memory.py --client dfin --query "deploy audit service"
-    python tools/query_memory.py --client dfin --query "KV secret" --branch develop
-    python tools/query_memory.py --client dfin --query "rollout" --filter_type terraform
-    python tools/query_memory.py --client dfin --query "pipeline" --top_k 10
+    python tools/query_memory.py --client acme --query "deploy audit service"
+    python tools/query_memory.py --client acme --query "KV secret" --branch develop
+    python tools/query_memory.py --client acme --query "rollout" --filter_type terraform
+    python tools/query_memory.py --client acme --query "pipeline" --top_k 10
 """
 
 import argparse
@@ -21,6 +21,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# Force UTF-8 output on Windows to avoid charmap encoding errors
+if sys.platform == "win32":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 # ---------------------------------------------------------------------------
 # Performance constants
@@ -184,7 +189,7 @@ def _filter_vector_files_by_branch(
     Pre-filter vector JSON files by branch name.
 
     Vector files follow the naming convention ``<repo>_<branch>.json``
-    (e.g. ``dfin-harness-pipelines_release_26_2.json``).  When a branch
+    (e.g. ``acme-harness-pipelines_release_26_2.json``).  When a branch
     is specified we can skip loading files that clearly belong to other
     branches — this avoids parsing tens of megabytes of irrelevant data.
 

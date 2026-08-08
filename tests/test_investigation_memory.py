@@ -209,7 +209,7 @@ class TestRecallInvestigation(HiveMindTestCase):
                 incident_type="CrashLoopBackOff",
                 root_cause_summary="Spring bean coreTaxonomySearchService failed to initialize due to search backend unavailable in predemo environment.",
                 resolution="Confirmed search service dependency was down. Restarted search-service pod. tagging-service recovered automatically.",
-                files_cited=[{"file_path": "charts/tagging-service/templates/deployment.yaml", "repo": "newAd_Artifacts", "branch": "release_26_2"}],
+                files_cited=[{"file_path": "charts/tagging-service/templates/deployment.yaml", "repo": "acme-artifacts", "branch": "release_26_2"}],
                 tags=["spring-boot", "bean-init", "dependency", "search-service"],
             )
             si.save_investigation(

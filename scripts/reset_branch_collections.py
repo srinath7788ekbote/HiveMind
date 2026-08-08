@@ -17,9 +17,9 @@ with --chunks-only, then run populate_chromadb.py so the branch-delta
 path copies unchanged embeddings from the default-branch collection.
 
 Usage:
-    python scripts/reset_branch_collections.py --client dfin_gail_ai --non-default
-    python scripts/reset_branch_collections.py --client dfin_gail_ai --non-default --yes
-    python scripts/reset_branch_collections.py --client dfin_gail_ai --collections Repo_release_1 --yes
+    python scripts/reset_branch_collections.py --client <client> --non-default
+    python scripts/reset_branch_collections.py --client <client> --non-default --yes
+    python scripts/reset_branch_collections.py --client <client> --collections Repo_release_1 --yes
 
 Without --yes the script only lists what would be deleted.
 """

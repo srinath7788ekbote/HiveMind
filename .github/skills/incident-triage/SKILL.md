@@ -1,4 +1,3 @@
-````skill
 ---
 name: incident-triage
 description: >
@@ -851,5 +850,3 @@ Every triage response MUST use this exact structure:
 | Sherlock tool call fails | Log failure, continue with remaining phases. Note: `"⚠️ Sherlock <tool_name> failed — <error>. Live telemetry incomplete."` |
 | HiveMind tool call fails | Log failure, continue with remaining phases. Note: `"⚠️ HiveMind <tool_name> failed — <error>. KB data incomplete."` |
 | User does not paste command output | Proceed with KB + Sherlock findings. State: `"⚠️ Awaiting command output for higher-confidence diagnosis."` |
-
-````
