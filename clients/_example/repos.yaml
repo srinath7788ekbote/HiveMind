@@ -41,6 +41,16 @@ rotate_keep: 4
 # Set false to store full per-branch collections instead.
 dedup_branches: true
 
+# Embedding model for this client -- a key in ingest/fast_embed.py
+# _REGISTRY_BY_KEY.  This is the ONE place to choose/switch a client's model;
+# ingest, query, and the nightly all follow it.  Changing it requires a
+# re-embed of the client (a stamp change forces a clean rebuild).
+#   minilm      ONNX all-MiniLM-L6-v2 (fast, 384-dim) -- the default
+#   gemma-int8  EmbeddingGemma-300M int8 ONNX (768-dim, higher recall, slower;
+#               impractical to bulk-embed very large clients on a CPU-only box)
+# Omit to use the default (minilm).
+embedding_model: minilm
+
 # Secret scrubbing (default: true): secret VALUES (private keys, cloud
 # tokens, plaintext passwords) are redacted from chunk text at ingest so
 # they never enter the JSON chunk files, BM25, or ChromaDB. Key NAMES and

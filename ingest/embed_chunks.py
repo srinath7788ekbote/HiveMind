@@ -327,6 +327,19 @@ def bootstrap_embed_state(client_name: str, branch: str = "main") -> dict:
     return summary
 
 
+def _client_contextual(client_name: str) -> bool:
+    """Read a client's contextual_embeddings flag from repos.yaml (default False)."""
+    try:
+        import yaml
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        with open(root / "clients" / client_name / "repos.yaml", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return bool(data.get("contextual_embeddings", False))
+    except Exception:
+        return False
+
+
 def embed_repo(
     repo_path: str,
     memory_dir: str,
@@ -446,16 +459,38 @@ def embed_repo(
     # Try to use ChromaDB for vector storage
     try:
         import chromadb
-        from ingest.fast_embed import embed_texts, get_chromadb_ef
+        from ingest.fast_embed import embed_texts, get_chromadb_ef, use_client_model, active_stamp
+
+        # Route to THIS client's embedding model (repos.yaml embedding_model)
+        # before embedding, so an incremental sync writes vectors in the same
+        # space/dimension the collection was built with.  Without this, a client
+        # on a non-default model (e.g. Gemma, 768-dim) would get 384-dim MiniLM
+        # vectors written into it -- a hard dimension-mismatch failure.
+        client_name = mem.name
+        use_client_model(client_name)
+
+        # Match populate's contextual setting so incremental chunks embed in the
+        # same space and carry the same stamp as the client's full re-embed.
+        contextual = _client_contextual(client_name)
+        stamp = active_stamp() + ("+ctx1" if contextual else "")
+
+        def _embed_text(chunk):
+            if not contextual:
+                return chunk["text"]
+            try:
+                from ingest.context_prefix import build_embed_text
+                return build_embed_text(chunk)
+            except Exception:
+                return chunk["text"]
 
         ef = get_chromadb_ef()
         client = chromadb.PersistentClient(path=str(mem / "vectors"))
 
-        all_texts = [c["text"] for c in all_chunks]
+        all_texts = [_embed_text(c) for c in all_chunks]
 
         # Pre-compute all embeddings (runs in seconds, not minutes)
         if verbose:
-            print(f"             Computing embeddings for {len(all_texts)} chunks...", flush=True)
+            print(f"             Computing embeddings for {len(all_texts)} chunks ({stamp})...", flush=True)
         all_embeddings = embed_texts(all_texts, verbose=verbose)
 
         collection = client.get_or_create_collection(
@@ -464,16 +499,22 @@ def embed_repo(
             embedding_function=ef,
         )
 
-        # Upsert with pre-computed embeddings
+        # Upsert with pre-computed embeddings.  Stamp each chunk with the model
+        # so query routing and populate's delta see the right embedding space.
         batch_size = 500
         total_batches = (len(all_chunks) + batch_size - 1) // batch_size
         for batch_num, i in enumerate(range(0, len(all_chunks), batch_size), 1):
             batch = all_chunks[i:i + batch_size]
             batch_embeds = all_embeddings[i:i + batch_size]
+            metas = []
+            for c in batch:
+                m = dict(c.get("metadata") or {})
+                m["embedding_model"] = stamp
+                metas.append(m)
             collection.upsert(
                 ids=[c["id"] for c in batch],
                 documents=[c["text"] for c in batch],
-                metadatas=[c["metadata"] for c in batch],
+                metadatas=metas,
                 embeddings=batch_embeds,
             )
             if verbose:

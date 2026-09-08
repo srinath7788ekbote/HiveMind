@@ -71,7 +71,7 @@ DEFAULT_EMBED_BATCH_SECS = 2.0  # fallback per-batch embed time for estimates
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from ingest.fast_embed import EMBEDDING_MODEL_NAME  # noqa: E402
+from ingest.fast_embed import active_stamp, use_client_model  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Client discovery (shared pattern)
@@ -283,7 +283,7 @@ def _effective_model_name(contextual: bool) -> str:
     delta/overlay never copy embeddings between contextual and plain
     collections -- enabling the flag forces a clean re-embed instead of
     silently mixing embedding spaces."""
-    return EMBEDDING_MODEL_NAME + ("+ctx1" if contextual else "")
+    return active_stamp() + ("+ctx1" if contextual else "")
 
 
 def _embed_text_for_chunk(chunk: dict, contextual: bool) -> str:
@@ -1230,6 +1230,12 @@ def populate(
         dedup_branches = _client_dedup_branches(client, root)
     if contextual is None:
         contextual = _client_contextual(client, root)
+
+    # Select this client's embedding model (repos.yaml embedding_model, default
+    # minilm).  All stamping and embedding below now uses it, so a multi-client
+    # run embeds each client with its own model without any global env.
+    active_key = use_client_model(client, root)
+    print(f"  Embedding model: {active_key} (stamp {active_stamp()})")
 
     # Concurrency guard: one populate run per client at a time
     if not _acquire_lock(client, root):

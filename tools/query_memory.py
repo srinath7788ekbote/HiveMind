@@ -339,6 +339,23 @@ def _reciprocal_rank_fusion(
 # ---------------------------------------------------------------------------
 _chromadb_clients: dict = {}  # vectors_path -> chromadb.PersistentClient
 _chromadb_collections: dict = {}  # vectors_path -> {col_name: Collection}
+_model_stamp_cache: dict = {}  # vectors_path -> embedding_model stamp (routing)
+
+
+def _collection_model_stamp(collection) -> str | None:
+    """Read the embedding_model stamp off one stored chunk, or None.
+
+    The stamp records which model produced a collection's vectors, so the query
+    must be embedded with the same one.  Read once per vector store and cached.
+    """
+    try:
+        got = collection.get(limit=1, include=["metadatas"])
+        metas = got.get("metadatas") or []
+        if metas:
+            return metas[0].get("embedding_model")
+    except Exception:
+        pass
+    return None
 
 # ---------------------------------------------------------------------------
 # Branch overlay manifests (mtime-cached so the long-running MCP server
@@ -489,13 +506,18 @@ def _retrieve_fused_candidates(
                     col_names = filtered
 
             if col_names:
-                from ingest.fast_embed import embed_query
+                from ingest.fast_embed import embed_query_for_stamp
 
-                # Embed the query with the same function used at ingest.
-                # embed_query LRU-caches per query text — agents re-issue
-                # identical phrasings constantly during investigations,
-                # and each cache hit saves a ~200ms ONNX forward pass.
-                query_embedding = embed_query(query)
+                # Route on the collection's stored embedding_model stamp so the
+                # query is embedded with the same model its vectors were — one
+                # server can serve clients on different models this way.  The
+                # stamp is read once per vector store and cached; embed_query_for_stamp
+                # LRU-caches per (model, text), so re-issued phrasings stay free.
+                stamp = _model_stamp_cache.get(vectors_path)
+                if stamp is None:
+                    stamp = _collection_model_stamp(col_map[col_names[0]]) or ""
+                    _model_stamp_cache[vectors_path] = stamp
+                query_embedding = embed_query_for_stamp(stamp, query)
 
                 # Build where filter once — skip branch filter when collections
                 # are already branch-specific (avoids redundant metadata scan)
