@@ -275,7 +275,7 @@ HiveMind/
 │   ├── hti_index_all.py            #   HTI index all clients (parallel branches)
 │   ├── populate_all_chromadb.py    #   Populate all clients
 │   ├── add_client.py               #   New client wizard
-│   └── sync_kb_scheduled.bat       #   Scheduled Task entry point
+│   └── watcher_ctl.py              #   Start/stop the repo watcher (make start / make stop)
 ├── sync/                           # Sync utilities
 │   ├── branch_protection.py        #   Branch protection engine
 │   ├── incremental_sync.py         #   Incremental re-indexing

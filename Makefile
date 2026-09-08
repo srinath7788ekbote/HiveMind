@@ -268,6 +268,11 @@ endif
 test:
 	@.venv\Scripts\python -m pytest tests\ -v
 
+# ── test-full ─────────────────────────────────────────────
+# Richer runner: formatted pass/fail report, supports --unit / --integration.
+test-full:
+	@.venv\Scripts\python run_all_tests.py $(ARGS)
+
 # ── lint ─────────────────────────────────────────────────
 # Ruff: syntax errors, undefined names, unused/duplicate imports.
 # Config in ruff.toml (conservative rule set).
@@ -363,11 +368,11 @@ nightly-setup:
 
 # ── start ────────────────────────────────────────────────
 start:
-	@start_hivemind.bat
+	@.venv\Scripts\python scripts\watcher_ctl.py start
 
 # ── stop ─────────────────────────────────────────────────
 stop:
-	@stop_hivemind.bat
+	@.venv\Scripts\python scripts\watcher_ctl.py stop
 
 # ── hti-migrate ──────────────────────────────────────────
 hti-migrate:

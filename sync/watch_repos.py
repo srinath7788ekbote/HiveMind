@@ -2,7 +2,7 @@
 Watch Repos
 
 Background process that periodically syncs repos.
-Runs as a long-lived process started by start_hivemind.bat.
+Runs as a long-lived process started by `make start` (scripts/watcher_ctl.py).
 
 Usage:
     python sync/watch_repos.py --client acme --config clients/acme/repos.yaml

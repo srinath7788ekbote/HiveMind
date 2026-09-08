@@ -391,7 +391,7 @@ Before answering any question about infrastructure, services, pipelines, or envi
 2. Call `hivemind_query_memory` with the client name to search the knowledge base
 3. Read `memory/clients/{client}/discovered_profile.yaml` -- this contains the auto-discovered architecture: services, environments, Terraform layers, naming conventions, secret patterns
 4. Do NOT assume any architecture details not found in this file
-5. If `discovered_profile.yaml` is missing: tell the user to run `start_hivemind.bat` first
+5. If `discovered_profile.yaml` is missing: tell the user to run `make start` first
 
 The discovered profile contains:
 - **services**: All discovered services with source repos
