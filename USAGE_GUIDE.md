@@ -16,7 +16,7 @@ HiveMind uses a triple retrieval system: a 3-stage hybrid pipeline (ChromaDB vec
   └────────┬─────────┘
            ▼
   ┌──────────────────┐
-  │  HiveMind MCP    │  21 tools: query, search, trace,
+  │  HiveMind MCP    │  82 tools: query, search, trace,
   │  Server           │  diff, impact, graph, HTI, write...
   └────────┬─────────┘
            ▼

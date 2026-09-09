@@ -507,6 +507,23 @@ Use them when investigating service health, performance, logs, alerts, or K8s po
 | `hivemind_sherlock_get_service_dependencies` | Upstream/downstream service dependencies |
 | `hivemind_sherlock_resolve_account` | Resolve which NR account owns a service |
 
+### Atlas Estate Graph Tools (10)
+
+These tools proxy to the Atlas subprocess MCP server (`atlas mcp`) — a bitemporal, provenance-tracked graph joining repos, pipelines, image digests, clusters, secrets and monitors across the estate. Use for STRUCTURAL / DEPENDENCY / "built vs running" questions (cited graph traversal); confirm file content with `query_memory` / `read_file`. See the Atlas↔KB routing gate above.
+
+| MCP Tool | Purpose |
+|----------|---------|
+| `hivemind_atlas_deployment_chain` | Full spine: repo → pipeline → image@digest → workload → namespace → cluster → monitor |
+| `hivemind_atlas_dependency_query` | Dependencies up/downstream over the estate graph |
+| `hivemind_atlas_blast_radius` | What else is affected if an entity changes/breaks |
+| `hivemind_atlas_impact_analysis` | Impact of a change (Atlas projection) |
+| `hivemind_atlas_secret_flow` | Secret lifecycle across the estate (references only, never values) |
+| `hivemind_atlas_get_secret_flow` | Secret lifecycle (HiveMind-compatible name) |
+| `hivemind_atlas_monitors_for` | Observability coverage + gaps for a service |
+| `hivemind_atlas_describe` | Everything known about an entity, with provenance + confidence |
+| `hivemind_atlas_query_graph` | Filtered listing of estate graph nodes/edges |
+| `hivemind_atlas_status` | Store/projection counters + recent collector runs (freshness check) |
+
 ### Tool Calling Workflow
 
 1. **Always call `hivemind_get_active_client` first** to know which client to pass to other tools

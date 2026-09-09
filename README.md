@@ -34,7 +34,7 @@ Works with any client — multi-tenant architecture discovers and indexes all co
          └─────────────────┼─────────────────┘
                            ▼
                    ┌─────────────┐
-                   │  MCP Server  │  21 tools (stdio transport)
+                   │  MCP Server  │  82 tools (stdio transport)
                    └──────┬──────┘
                           ▼
                    ┌─────────────────┐
@@ -163,7 +163,7 @@ Then open VS Code → Copilot Chat → Ask anything about your infrastructure.
 
 ## MCP Tools
 
-All 21 tools are exposed via the MCP server and callable from both Copilot Chat and Claude Agent.
+The HiveMind MCP server exposes **82 tools** — the 23 HiveMind core tools listed below, plus bridged tools from Hawkeye (25), Sherlock (24) and Atlas (10). All are callable from both Copilot Chat and Claude Agent.
 
 | Tool                   | Description                                           |
 | ---------------------- | ----------------------------------------------------- |
@@ -233,7 +233,7 @@ HiveMind/
 │   ├── _example/repos.yaml         # Template — copy to get started
 │   └── <client>/repos.yaml         # Your client config
 ├── hivemind_mcp/
-│   ├── hivemind_server.py          # MCP server (23 tools)
+│   ├── hivemind_server.py          # MCP server (82 tools: 23 core + 25 Hawkeye + 24 Sherlock + 10 Atlas)
 │   └── hti/                        # HTI — structural retrieval engine
 │       ├── extractor.py            #   YAML/HCL tree extraction
 │       ├── indexer.py              #   Repo walking + SQLite indexing
