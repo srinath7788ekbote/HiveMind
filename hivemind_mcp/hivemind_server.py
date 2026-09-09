@@ -82,9 +82,10 @@ mcp_server = FastMCP(
 from hivemind_mcp.tools import core as _core
 from hivemind_mcp.tools import hawkeye as _hawkeye
 from hivemind_mcp.tools import sherlock as _sherlock
+from hivemind_mcp.tools import atlas as _atlas
 
 TOOL_REGISTRY = {}
-for _fn in (*_core.TOOLS, *_hawkeye.TOOLS, *_sherlock.TOOLS):
+for _fn in (*_core.TOOLS, *_hawkeye.TOOLS, *_sherlock.TOOLS, *_atlas.TOOLS):
     mcp_server.tool()(_fn)
     TOOL_REGISTRY[_fn.__name__] = _fn
 
@@ -97,7 +98,10 @@ globals().update(TOOL_REGISTRY)
 _HIVEMIND_TOOL_COUNT = 23
 _HAWKEYE_TOOL_COUNT = 25
 _SHERLOCK_TOOL_COUNT = 24
-_TOTAL_TOOL_COUNT = _HIVEMIND_TOOL_COUNT + _HAWKEYE_TOOL_COUNT + _SHERLOCK_TOOL_COUNT
+_ATLAS_TOOL_COUNT = 10
+_TOTAL_TOOL_COUNT = (
+    _HIVEMIND_TOOL_COUNT + _HAWKEYE_TOOL_COUNT + _SHERLOCK_TOOL_COUNT + _ATLAS_TOOL_COUNT
+)
 
 
 def run_self_test() -> bool:
@@ -112,10 +116,13 @@ def run_self_test() -> bool:
     all_ok = True
     hivemind_tools = sorted(
         k for k in TOOL_REGISTRY
-        if not k.startswith("hivemind_hawkeye_") and not k.startswith("hivemind_sherlock_")
+        if not k.startswith("hivemind_hawkeye_")
+        and not k.startswith("hivemind_sherlock_")
+        and not k.startswith("hivemind_atlas_")
     )
     hawkeye_tools = sorted(k for k in TOOL_REGISTRY if k.startswith("hivemind_hawkeye_"))
     sherlock_tools = sorted(k for k in TOOL_REGISTRY if k.startswith("hivemind_sherlock_"))
+    atlas_tools = sorted(k for k in TOOL_REGISTRY if k.startswith("hivemind_atlas_"))
 
     print(f"\n  HiveMind core tools ({len(hivemind_tools)}/{_HIVEMIND_TOOL_COUNT}):")
     for name in hivemind_tools:
@@ -137,6 +144,15 @@ def run_self_test() -> bool:
 
     print(f"\n  Sherlock bridge tools ({len(sherlock_tools)}/{_SHERLOCK_TOOL_COUNT}):")
     for name in sherlock_tools:
+        fn = TOOL_REGISTRY[name]
+        if callable(fn):
+            print(f"    [OK] {name}")
+        else:
+            print(f"    [FAIL] {name} — not callable")
+            all_ok = False
+
+    print(f"\n  Atlas bridge tools ({len(atlas_tools)}/{_ATLAS_TOOL_COUNT}):")
+    for name in atlas_tools:
         fn = TOOL_REGISTRY[name]
         if callable(fn):
             print(f"    [OK] {name}")
