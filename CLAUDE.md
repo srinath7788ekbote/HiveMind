@@ -1,6 +1,6 @@
 # CLAUDE.md — Claude Agent Configuration for HiveMind
 
-HiveMind is a local-first SRE knowledge assistant that indexes infrastructure repos (Terraform, Harness pipelines, Helm charts, Kubernetes secrets, Spring Cloud Config settings) into a ChromaDB-backed knowledge base, then exposes 23 MCP tools + 25 Hawkeye pipeline observability tools + 24 Sherlock observability tools (72 total) for semantic search, dependency graph traversal, impact analysis, secret lifecycle tracing, config lineage tracking, live pipeline diagnosis, live observability investigation, and incident investigation across multi-repo, multi-branch client environments.
+HiveMind is a local-first SRE knowledge assistant that indexes infrastructure repos (Terraform, Harness pipelines, Helm charts, Kubernetes secrets, Spring Cloud Config settings) into a ChromaDB-backed knowledge base, then exposes 23 MCP tools + 25 Hawkeye pipeline observability tools + 24 Sherlock observability tools + 10 Atlas estate-graph tools (82 total) for semantic search, dependency graph traversal, impact analysis, secret lifecycle tracing, config lineage tracking, live pipeline diagnosis, live observability investigation, cross-estate graph joins (repo→pipeline→image→cluster→secret→monitor, bitemporal + provenance), and incident investigation across multi-repo, multi-branch client environments.
 
 ### Retrieval Pipeline
 
@@ -96,6 +96,7 @@ When an incident is detected or a complex multi-domain question arrives:
 **Phase 1 — Data Lanes (fire in parallel based on intent):**
 ```
 KB Lane (ALWAYS)       → query_memory + get_entity + impact_analysis
+Atlas Lane (structural)→ hivemind_atlas_deployment_chain / _dependency_query / _secret_flow (cited graph; confirm file content in KB)
 Sherlock Lane (live)   → connect_account → golden_signals + k8s_health + search_logs
 Hawkeye Lane (deploy)  → diagnose + get_failure_pattern
 ```
@@ -173,9 +174,11 @@ Agents now use **phased parallel execution** with a **shared investigation regis
 
 ***
 
-## MCP Tools (72 tools: 23 HiveMind + 25 Hawkeye + 24 Sherlock)
+## MCP Tools (82 tools: 23 HiveMind + 25 Hawkeye + 24 Sherlock + 10 Atlas)
 
-All 72 tools are available via `.vscode/mcp.json`. The tools are shared between Copilot Chat and Claude Agent — no separate configuration needed. Tool definitions live in `hivemind_mcp/tools/{core,hawkeye,sherlock}.py` (registered by a loop in `hivemind_mcp/hivemind_server.py`).
+All 82 tools are available via `.vscode/mcp.json`. The tools are shared between Copilot Chat and Claude Agent — no separate configuration needed. Tool definitions live in `hivemind_mcp/tools/{core,hawkeye,sherlock,atlas}.py` (registered by a loop in `hivemind_mcp/hivemind_server.py`). Atlas is bridged as a subprocess MCP server via `hivemind_mcp/atlas_bridge.py` (spawns `atlas mcp` using Atlas's own venv), the same pattern as Hawkeye/Sherlock.
+
+**Atlas tools (10, prefix `hivemind_atlas_`):** `hivemind_atlas_deployment_chain`, `hivemind_atlas_blast_radius`, `hivemind_atlas_monitors_for`, `hivemind_atlas_secret_flow`, `hivemind_atlas_describe`, `hivemind_atlas_query_graph`, `hivemind_atlas_dependency_query`, `hivemind_atlas_impact_analysis`, `hivemind_atlas_get_secret_flow`, `hivemind_atlas_status`. Use them for STRUCTURAL/DEPENDENCY/"built vs running" questions (cited graph traversal), then confirm file content with `query_memory`/`read_file`. See the team-lead agent's "Atlas ↔ KB routing" for the confidence-gated escalation policy.
 
 **HiveMind core tools (23):** `hivemind_get_active_client`, `hivemind_query_memory`, `hivemind_query_expand`, `hivemind_query_graph`, `hivemind_dependency_query`, `hivemind_get_entity`, `hivemind_search_files`, `hivemind_get_pipeline`, `hivemind_get_secret_flow`, `hivemind_impact_analysis`, `hivemind_diff_branches`, `hivemind_list_branches`, `hivemind_set_client`, `hivemind_write_file`, `hivemind_read_file`, `hivemind_propose_edit`, `hivemind_check_branch`, `hivemind_ensure_fresh`, `hivemind_get_active_branch`, `hivemind_save_investigation`, `hivemind_recall_investigation`, `hivemind_hti_get_skeleton`, `hivemind_hti_fetch_nodes`.
 
@@ -240,6 +243,30 @@ Sherlock is integrated as a subprocess MCP server via `hivemind_mcp/sherlock_bri
 - Service dependency mapping → `hivemind_sherlock_get_service_dependencies`
 
 **Configuration:** Sherlock credentials are stored in keychain profiles (configured via `connect_account` or `.env` auto-connect). The bridge uses Sherlock's own venv at `<sherlock-root>/.venv/`, where `<sherlock-root>` defaults to `~/Documents/sherlock` and is overridable via the `SHERLOCK_ROOT` env var.
+
+***
+
+## Atlas Integration (Estate Knowledge Graph)
+
+Atlas is integrated as a subprocess MCP server via `hivemind_mcp/atlas_bridge.py`. It exposes Atlas's bitemporal, provenance-tracked estate graph — repo→pipeline→image@digest→cluster→secret→monitor joins with confidence on every edge — through 10 `hivemind_atlas_*` tools.
+
+**Architecture:** HiveMind MCP Server → AtlasBridge (MCP client) → Atlas MCP Server (child process, stdio, launched as `python -m atlas.cli mcp`).
+
+**Atlas vs HiveMind KB:** the KB searches file *content* (semantic + BM25); Atlas answers *structural* questions by graph traversal (what connects to X, blast radius, secret flow, "is running == built / when did it drift"), with citations. They are complementary — Atlas gives the pointer + how it connects, the KB confirms the file content.
+
+**Routing (confidence-gated — the token-saver):**
+1. STRUCTURAL / DEPENDENCY intent → Atlas graph FIRST (`hivemind_atlas_deployment_chain` / `_dependency_query` / `_blast_radius` / `_secret_flow` / `_describe`), then confirm content with `query_memory` / `read_file`.
+2. SEMANTIC intent (can't name the entity) → `query_memory` first to find it, then `hivemind_atlas_describe` / `_dependency_query` to traverse.
+3. If Atlas and KB agree and both are high-confidence → answer with merged citations and STOP (no specialist fan-out). If they disagree or either is low → escalate to specialists, TARGETED at the named files only. See the team-lead agent's "Atlas ↔ KB routing".
+
+**When to use Atlas tools:**
+- "What is X connected to / what breaks if X changes" → `hivemind_atlas_dependency_query` / `hivemind_atlas_blast_radius`
+- Full deployment spine for a service → `hivemind_atlas_deployment_chain`
+- Secret lifecycle across the estate → `hivemind_atlas_secret_flow`
+- Everything known about an entity (with provenance) → `hivemind_atlas_describe`
+- Coverage/freshness check before trusting a graph answer → `hivemind_atlas_status`
+
+**Configuration:** Atlas holds its own store (`~/.atlas/facts.db`) and credentials (Hawkeye/Sherlock profiles + its client configs under `~/.atlas/clients/`); HiveMind holds none of them. The bridge uses Atlas's own venv at `<atlas-root>/.venv/`, where `<atlas-root>` is derived as a sibling of HiveMind from the bridge file's own location (robust against OneDrive known-folder-move) and is overridable via the `ATLAS_ROOT` env var. Atlas's graph is refreshed out of band by its nightly job (`Atlas/scripts/nightly.cmd`, which runs HiveMind's sync first, then Atlas collect); Atlas answers only what its last collect saw.
 
 ***
 

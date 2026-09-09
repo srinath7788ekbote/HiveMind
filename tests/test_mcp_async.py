@@ -99,8 +99,8 @@ class TestToolsAreAsync(unittest.TestCase):
         """23 HiveMind-core tool functions are imported and tested for async."""
         self.assertEqual(len(self.TOOL_FUNCTIONS), 23)
 
-    def test_registry_has_72_tools(self):
-        self.assertEqual(len(TOOL_REGISTRY), 72)
+    def test_registry_has_82_tools(self):
+        self.assertEqual(len(TOOL_REGISTRY), 82)
 
     def test_registry_values_are_callable(self):
         for name, fn in TOOL_REGISTRY.items():

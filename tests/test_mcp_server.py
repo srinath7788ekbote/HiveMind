@@ -41,10 +41,10 @@ class TestMCPServerImports(unittest.TestCase):
         self.assertIsNotNone(mcp_server)
         self.assertEqual(mcp_server.name, "hivemind")
 
-    def test_tool_registry_has_72_tools(self):
-        """TOOL_REGISTRY contains exactly 72 tools (23 HiveMind + 25 Hawkeye + 24 Sherlock)."""
+    def test_tool_registry_has_82_tools(self):
+        """TOOL_REGISTRY contains exactly 82 tools (23 HiveMind + 25 Hawkeye + 24 Sherlock + 10 Atlas)."""
         from hivemind_mcp.hivemind_server import TOOL_REGISTRY
-        self.assertEqual(len(TOOL_REGISTRY), 72)
+        self.assertEqual(len(TOOL_REGISTRY), 82)
 
     def test_tool_registry_all_callable(self):
         """Every entry in TOOL_REGISTRY is callable."""

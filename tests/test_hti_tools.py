@@ -40,10 +40,10 @@ class TestHTIToolsRegistered(unittest.TestCase):
         from hivemind_mcp.hivemind_server import TOOL_REGISTRY
         self.assertIn("hivemind_hti_fetch_nodes", TOOL_REGISTRY)
 
-    def test_total_tool_count_is_72(self):
-        """TOOL_REGISTRY contains exactly 72 tools (23 KB + 25 Hawkeye + 24 Sherlock)."""
+    def test_total_tool_count_is_82(self):
+        """TOOL_REGISTRY contains exactly 82 tools (23 KB + 25 Hawkeye + 24 Sherlock + 10 Atlas)."""
         from hivemind_mcp.hivemind_server import TOOL_REGISTRY
-        self.assertEqual(len(TOOL_REGISTRY), 72)
+        self.assertEqual(len(TOOL_REGISTRY), 82)
 
     def test_hti_tools_are_callable(self):
         """Both HTI tools are callable async functions."""

@@ -23,6 +23,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from hivemind_mcp.hivemind_server import (
+    _ATLAS_TOOL_COUNT,
     _HAWKEYE_TOOL_COUNT,
     _HIVEMIND_TOOL_COUNT,
     _SHERLOCK_TOOL_COUNT,
@@ -49,12 +50,16 @@ class TestToolCounts(unittest.TestCase):
     def test_registry_matches_declared_counts(self):
         self.assertEqual(len(TOOL_REGISTRY), _TOTAL_TOOL_COUNT)
         core = [n for n in TOOL_REGISTRY
-                if not n.startswith(("hivemind_hawkeye_", "hivemind_sherlock_"))]
+                if not n.startswith(
+                    ("hivemind_hawkeye_", "hivemind_sherlock_", "hivemind_atlas_")
+                )]
         hawkeye = [n for n in TOOL_REGISTRY if n.startswith("hivemind_hawkeye_")]
         sherlock = [n for n in TOOL_REGISTRY if n.startswith("hivemind_sherlock_")]
+        atlas = [n for n in TOOL_REGISTRY if n.startswith("hivemind_atlas_")]
         self.assertEqual(len(core), _HIVEMIND_TOOL_COUNT)
         self.assertEqual(len(hawkeye), _HAWKEYE_TOOL_COUNT)
         self.assertEqual(len(sherlock), _SHERLOCK_TOOL_COUNT)
+        self.assertEqual(len(atlas), _ATLAS_TOOL_COUNT)
 
     def test_claude_md_counts(self):
         content = _read(CLAUDE_MD)
@@ -95,7 +100,9 @@ class TestCoreToolEnumeration(unittest.TestCase):
     def test_all_listed_tools_exist(self):
         registry_core = {
             n for n in TOOL_REGISTRY
-            if not n.startswith(("hivemind_hawkeye_", "hivemind_sherlock_"))
+            if not n.startswith(
+                ("hivemind_hawkeye_", "hivemind_sherlock_", "hivemind_atlas_")
+            )
         }
         listed = self._claude_md_core_names()
         self.assertEqual(

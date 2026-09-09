@@ -52,6 +52,10 @@
 - Broad search (find across repos, semantic) → query_memory
 - Entity lookup → get_entity
 - File tracing → search_files + read_file
+- STRUCTURAL / DEPENDENCY / blast-radius / secret-flow / "what connects to X" / "built vs running" → Atlas graph first (`hivemind_atlas_*`, cited), then query_memory/read_file to confirm file contents
+- SEMANTIC ("can't name it") → query_memory first to find the entity, then `hivemind_atlas_describe`/`_dependency_query` to traverse
+- Atlas + KB agree & both high-confidence → answer with merged citations and STOP; disagree or either low → escalate to the named files only (never a blind repo scan)
+- Atlas answers only what its last collect saw → `hivemind_atlas_status` when freshness matters; resolve by full URN when a bare name may be shared across clients
 - Always call hivemind_get_active_client FIRST
 - Always call hivemind_check_branch before branch-specific work
 
