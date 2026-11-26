@@ -244,6 +244,18 @@ Sherlock is integrated as a subprocess MCP server via `hivemind_mcp/sherlock_bri
 
 **Configuration:** Sherlock credentials are stored in keychain profiles (configured via `connect_account` or `.env` auto-connect). The bridge uses Sherlock's own venv at `<sherlock-root>/.venv/`, where `<sherlock-root>` defaults to `~/Documents/sherlock` and is overridable via the `SHERLOCK_ROOT` env var.
 
+The bridge launches `python -m sherlock.main` for the `sherlock/main.py`
+package layout, with root-level `main.py` retained as a legacy fallback.
+For OneDrive installations, set `HAWKEYE_ROOT` and `SHERLOCK_ROOT` in the
+HiveMind MCP server's `env` configuration to the actual sibling project
+directories. Restart the HiveMind server after changing those values.
+
+All three bridges use `hivemind_mcp/bridge_lifecycle.py` to open and close
+persistent MCP client contexts in a dedicated owner task, not a short-lived
+tool-request task. Connection startup has a 30-second timeout. The server's
+lifespan closes the bridges on shutdown; cancelled or failed startup also
+cleans up in the owner task. See [bridge troubleshooting](USAGE_GUIDE.md#bridge-project-not-found-or-timeouts).
+
 ***
 
 ## Atlas Integration (Estate Knowledge Graph)

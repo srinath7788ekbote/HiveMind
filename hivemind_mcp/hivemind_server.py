@@ -29,6 +29,8 @@ Usage:
 
 import argparse
 import sys
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 # Ensure project root is on sys.path so tools/ can be imported
@@ -66,8 +68,21 @@ from hivemind_mcp.tools.common import (  # noqa: F401
 # ---------------------------------------------------------------------------
 # Create the MCP server
 # ---------------------------------------------------------------------------
+@asynccontextmanager
+async def _bridge_lifespan(server: FastMCP) -> AsyncIterator[dict[str, object]]:
+    from hivemind_mcp.atlas_bridge import get_atlas_bridge
+    from hivemind_mcp.hawkeye_bridge import get_bridge
+    from hivemind_mcp.sherlock_bridge import get_sherlock_bridge
+
+    async with AsyncExitStack() as stack:
+        for bridge in (get_bridge(), get_sherlock_bridge(), get_atlas_bridge()):
+            stack.push_async_callback(bridge.disconnect)
+        yield {}
+
+
 mcp_server = FastMCP(
     name="hivemind",
+    lifespan=_bridge_lifespan,
     instructions=(
         "HiveMind SRE Knowledge Base. Use these tools to query indexed "
         "infrastructure knowledge including Terraform, Harness pipelines, "

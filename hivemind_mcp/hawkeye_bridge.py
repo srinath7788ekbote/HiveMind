@@ -25,6 +25,8 @@ from typing import Any
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
+from hivemind_mcp.bridge_lifecycle import BridgeLifecycle
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -51,10 +53,11 @@ HAWKEYE_PYTHON = str(_HAWKEYE_VENV_PYTHON) if _HAWKEYE_VENV_PYTHON.exists() else
 BRIDGE_TOOL_TIMEOUT = 120
 
 
-class HawkeyeBridge:
+class HawkeyeBridge(BridgeLifecycle):
     """Manages a persistent MCP client connection to the Hawkeye subprocess."""
 
     def __init__(self) -> None:
+        super().__init__()
         self._session: ClientSession | None = None
         self._cm_stdio: Any = None  # context-manager for stdio_client
         self._cm_session: Any = None  # context-manager for ClientSession
@@ -66,7 +69,7 @@ class HawkeyeBridge:
     # Connection lifecycle
     # ------------------------------------------------------------------
 
-    async def connect(self) -> None:
+    async def _connect_owned(self) -> None:
         """Start the Hawkeye subprocess and establish an MCP session.
 
         Idempotent — if already connected, this is a no-op.
@@ -131,7 +134,7 @@ class HawkeyeBridge:
                 ", ".join(tool_names),
             )
 
-    async def disconnect(self) -> None:
+    async def _disconnect_owned(self) -> None:
         """Shut down the Hawkeye subprocess gracefully."""
         async with self._lock:
             if self._cm_session is not None:

@@ -25,6 +25,8 @@ from typing import Any
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
+from hivemind_mcp.bridge_lifecycle import BridgeLifecycle
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -51,10 +53,11 @@ SHERLOCK_PYTHON = str(_SHERLOCK_VENV_PYTHON) if _SHERLOCK_VENV_PYTHON.exists() e
 BRIDGE_TOOL_TIMEOUT = 120
 
 
-class SherlockBridge:
+class SherlockBridge(BridgeLifecycle):
     """Manages a persistent MCP client connection to the Sherlock subprocess."""
 
     def __init__(self) -> None:
+        super().__init__()
         self._session: ClientSession | None = None
         self._cm_stdio: Any = None  # context-manager for stdio_client
         self._cm_session: Any = None  # context-manager for ClientSession
@@ -66,7 +69,7 @@ class SherlockBridge:
     # Connection lifecycle
     # ------------------------------------------------------------------
 
-    async def connect(self) -> None:
+    async def _connect_owned(self) -> None:
         """Start the Sherlock subprocess and establish an MCP session.
 
         Idempotent — if already connected, this is a no-op.
@@ -85,20 +88,25 @@ class SherlockBridge:
                     f"Set SHERLOCK_ROOT env var to the correct path."
                 )
 
+            module_main = SHERLOCK_ROOT / "sherlock" / "main.py"
             main_py = SHERLOCK_ROOT / "main.py"
-            if not main_py.exists():
+            if module_main.exists():
+                launch_args = ["-m", "sherlock.main"]
+            elif main_py.exists():
+                launch_args = [str(main_py)]
+            else:
                 raise FileNotFoundError(
-                    f"Sherlock main.py not found at {main_py}."
+                    f"Sherlock entrypoint not found: expected {module_main} or {main_py}."
                 )
 
             logger.info(
                 "Starting Sherlock subprocess: %s %s (cwd=%s)",
-                SHERLOCK_PYTHON, main_py, SHERLOCK_ROOT,
+                SHERLOCK_PYTHON, " ".join(launch_args), SHERLOCK_ROOT,
             )
 
             server_params = StdioServerParameters(
                 command=SHERLOCK_PYTHON,
-                args=[str(main_py)],
+                args=launch_args,
                 cwd=str(SHERLOCK_ROOT),
             )
 
@@ -131,7 +139,7 @@ class SherlockBridge:
                 ", ".join(tool_names),
             )
 
-    async def disconnect(self) -> None:
+    async def _disconnect_owned(self) -> None:
         """Shut down the Sherlock subprocess gracefully."""
         async with self._lock:
             if self._cm_session is not None:
@@ -242,4 +250,7 @@ def get_sherlock_bridge() -> SherlockBridge:
 
 async def sherlock_available() -> bool:
     """Check whether Sherlock is available (project exists on disk)."""
-    return SHERLOCK_ROOT.exists() and (SHERLOCK_ROOT / "main.py").exists()
+    return (
+        (SHERLOCK_ROOT / "sherlock" / "main.py").exists()
+        or (SHERLOCK_ROOT / "main.py").exists()
+    )

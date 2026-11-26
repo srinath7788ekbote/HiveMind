@@ -732,6 +732,22 @@ This deletes the manifests and restores full branch collections from the retaine
 2. Check `.vscode/mcp.json` has the correct Python path
 3. Restart VS Code (Copilot re-reads MCP config on startup)
 
+### Bridge project not found or timeouts
+
+Set `HAWKEYE_ROOT` and `SHERLOCK_ROOT` in the HiveMind server's `env` block in
+the effective MCP configuration, pointing to the actual project directories.
+User-level and workspace-level MCP entries can both exist; keep their paths
+consistent. Restart the HiveMind MCP server after configuration or bridge code
+changes. Sherlock supports the `sherlock/main.py` package entrypoint and the
+older root-level `main.py` layout.
+
+Atlas defaults to HiveMind's sibling `Atlas` directory; `ATLAS_ROOT` overrides
+it. A successful standalone bridge call does not verify the full MCP request
+path. Check through HiveMind with `hivemind_hawkeye_ping`,
+`hivemind_sherlock_list_profiles`, and `hivemind_atlas_status`, including a repeat
+call. Client contexts are owned by dedicated tasks and closed at server
+shutdown to prevent request-task cancel-scope errors.
+
 ### Wrong results or stale data
 
 1. Run `make sync` to update the KB with latest repo changes

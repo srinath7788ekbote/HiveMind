@@ -165,6 +165,10 @@ Then open VS Code → Copilot Chat → Ask anything about your infrastructure.
 
 The HiveMind MCP server exposes **82 tools** — the 23 HiveMind core tools listed below, plus bridged tools from Hawkeye (25), Sherlock (24) and Atlas (10). All are callable from both Copilot Chat and Claude Agent.
 
+Bridge connections are lazy and owned by dedicated tasks, so their MCP client
+contexts survive individual requests and close on server shutdown. For relocated
+or OneDrive installations, see [bridge troubleshooting](USAGE_GUIDE.md#bridge-project-not-found-or-timeouts).
+
 | Tool                   | Description                                           |
 | ---------------------- | ----------------------------------------------------- |
 | `query_memory`         | Semantic search over indexed infrastructure files     |
@@ -393,4 +397,3 @@ Optional (graceful fallbacks exist):
 6. **3-stage hybrid retrieval** — ChromaDB+BM25 → RRF fusion → FlashRank reranking, plus HTI for structural precision
 7. **Graceful degradation** — ChromaDB → BM25, PyYAML → regex, Git → file scan
 8. **Zero-config** — `make setup` + `make add-client` and you're running
-

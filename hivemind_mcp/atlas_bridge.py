@@ -11,9 +11,8 @@ Architecture:
             -> Atlas MCP Server (child process, stdio: `atlas mcp`)
 
 Atlas keeps its own store and credentials; HiveMind holds none of them.
-Unlike Hawkeye/Sherlock (which ship a ``main.py``), Atlas is launched as
-a module — ``python -m atlas.cli mcp`` — from its project root, using its
-own venv so its dependencies resolve.
+Atlas is launched as a module — ``python -m atlas.cli mcp`` — from its
+project root, using its own venv so its dependencies resolve.
 """
 
 from __future__ import annotations
@@ -28,6 +27,8 @@ from typing import Any
 
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
+
+from hivemind_mcp.bridge_lifecycle import BridgeLifecycle
 
 logger = logging.getLogger(__name__)
 
@@ -61,10 +62,11 @@ ATLAS_LAUNCH_ARGS = ["-m", "atlas.cli", "mcp"]
 BRIDGE_TOOL_TIMEOUT = 180
 
 
-class AtlasBridge:
+class AtlasBridge(BridgeLifecycle):
     """Manages a persistent MCP client connection to the Atlas subprocess."""
 
     def __init__(self) -> None:
+        super().__init__()
         self._session: ClientSession | None = None
         self._cm_stdio: Any = None  # context-manager for stdio_client
         self._cm_session: Any = None  # context-manager for ClientSession
@@ -76,7 +78,7 @@ class AtlasBridge:
     # Connection lifecycle
     # ------------------------------------------------------------------
 
-    async def connect(self) -> None:
+    async def _connect_owned(self) -> None:
         """Start the Atlas subprocess and establish an MCP session.
 
         Idempotent — if already connected, this is a no-op.
@@ -141,7 +143,7 @@ class AtlasBridge:
                 ", ".join(tool_names),
             )
 
-    async def disconnect(self) -> None:
+    async def _disconnect_owned(self) -> None:
         """Shut down the Atlas subprocess gracefully."""
         async with self._lock:
             if self._cm_session is not None:

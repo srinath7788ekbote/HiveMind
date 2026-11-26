@@ -122,3 +122,10 @@ repos/
 
 # Graphify output
 graphify-out/
+
+# ============================================
+# Client-specific benchmark runs (client queries, local paths)
+# ============================================
+benchmarks/recall_*.json
+benchmarks/recall_eval.py
+benchmarks/overnight_ab.py
