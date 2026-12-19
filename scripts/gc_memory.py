@@ -356,12 +356,17 @@ def gc_old_quarantines(client: str, mem: Path, apply: bool, keep_days: int) -> i
             print(f"  [ ] {client}: keeping {entry.name} (age {age_days}d < {keep_days}d)")
             continue
         size = _dir_size(entry)
-        reclaimed += size
         if apply:
-            shutil.rmtree(entry)
+            try:
+                shutil.rmtree(entry)
+            except PermissionError as exc:
+                print(f"  [!] {client}: deferred quarantine purge until next run: {exc}",
+                      file=sys.stderr)
+                continue
             print(f"  [>] {client}: purged quarantine {entry.name} ({_mb(size)})")
         else:
             print(f"  [ ] {client}: would purge quarantine {entry.name} ({_mb(size)})")
+        reclaimed += size
     return reclaimed
 
 

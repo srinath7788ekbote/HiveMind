@@ -787,6 +787,28 @@ def _annotate_retrieval_quality(results: list[dict]) -> list[dict]:
     return results
 
 
+def keyword_candidates(client: str, query: str, branch: str | None, filter_type: str | None,
+                       top_k: int) -> list[dict]:
+    """A bounded fallback for slow model startup, never a scored semantic answer."""
+    from ingest.bm25_fts import DB_FILENAME, search_fts
+
+    memory = (PROJECT_ROOT / "memory").resolve()
+    vectors = (memory / client / "vectors").resolve()
+    if vectors.parent.parent != memory or vectors.parent.name != client:
+        raise ValueError("Invalid client directory")
+    if top_k <= 0 or not (vectors / DB_FILENAME).is_file():
+        return []
+    rows = search_fts(vectors, query,
+                      branch=branch, filter_type=filter_type, limit=20 * DEDUP_OVERFETCH)
+    if not rows:
+        return []
+    results = _dedup_by_content(rows, limit=top_k)
+    for row in results:
+        row["retrieval_method"] = "bm25_timeout_fallback"
+        row["retrieval_quality"] = "unscored"
+    return results
+
+
 def query_memory(
     client: str,
     query: str,

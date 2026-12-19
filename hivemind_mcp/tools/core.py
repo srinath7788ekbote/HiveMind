@@ -7,12 +7,13 @@ FastMCP instance via a loop. To add a tool: define the async function
 and append it to TOOLS at the bottom.
 """
 
+import asyncio
 import json
 
 from hivemind_mcp.tools import common
 from hivemind_mcp.tools.common import _format_result, _run_with_timeout
 
-from tools.query_memory import query_memory
+from tools.query_memory import keyword_candidates, query_memory
 from tools.query_expand import query_expand
 from tools.query_graph import query_graph
 from tools.dependency_query import dependency_query
@@ -86,14 +87,32 @@ async def hivemind_query_memory(
         top_k: Number of results to return (default 5).
     """
     try:
-        result = await _run_with_timeout(
-            query_memory,
-            client=client,
-            query=query,
-            branch=branch,
-            filter_type=filter_type,
-            top_k=top_k,
-        )
+        params = dict(client=client, query=query, branch=branch, filter_type=filter_type, top_k=top_k)
+        # Keep time for a local keyword lookup when model loading consumes
+        # most of the MCP deadline. A late hybrid answer still takes priority.
+        hybrid = asyncio.create_task(asyncio.to_thread(query_memory, **params))
+        try:
+            done, _ = await asyncio.wait({hybrid}, timeout=common.TOOL_TIMEOUT_SECS * 0.7)
+            if done:
+                return _format_result(hybrid.result())
+            fallback = asyncio.create_task(asyncio.to_thread(keyword_candidates, **params))
+            try:
+                async with asyncio.timeout(common.TOOL_TIMEOUT_SECS * 0.25):
+                    done, _ = await asyncio.wait(
+                        {hybrid, fallback}, return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if hybrid in done:
+                        result = hybrid.result()
+                    elif fallback.result():
+                        result = fallback.result()
+                    else:
+                        result = await hybrid
+            except TimeoutError:
+                result = {"error": "Hybrid retrieval timed out; no verified keyword results."}
+            finally:
+                fallback.cancel()
+        finally:
+            hybrid.cancel()
         return _format_result(result)
     except Exception as e:
         return json.dumps({"error": str(e)})

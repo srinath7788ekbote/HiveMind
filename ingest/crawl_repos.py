@@ -12,8 +12,12 @@ Usage:
 
 import argparse
 import json
+import sqlite3
 import sys
+import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 # Add project root to path
@@ -23,15 +27,63 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from ingest.discovery.build_profile import build_profile
 from ingest.extract_relationships import extract_relationships, save_to_graph_db
 from ingest.embed_chunks import embed_repo
-from ingest.branch_indexer import BranchIndex, get_current_branch
+from ingest.branch_indexer import BranchIndex
 from ingest.classify_files import classify_directory, classify_file_list
 from sync.git_utils import (
+    get_current_branch,
     get_head_hash,
     checkout_branch,
     has_uncommitted_changes,
     switch_github_account,
     fetch_and_update_branches,
 )
+
+_index_lock = threading.Lock()
+_repo_locks: dict[Path, threading.Lock] = {}
+
+
+@contextmanager
+def _working_tree(
+    repo_path: str, repo_name: str, branches: list[str], fetch: bool,
+) -> Iterator[Callable[[str], bool]]:
+    """Keep branch selection, all file reads and restoration exclusive per worktree."""
+    root = Path(repo_path).resolve()
+    with _index_lock:
+        lock = _repo_locks.setdefault(root, threading.Lock())
+    with lock:
+        if fetch:
+            result = fetch_and_update_branches(repo_path, branches)
+            if not result["fetched"]:
+                print(f"  WARNING: fetch failed for {repo_name} -- indexing local state")
+            else:
+                for branch, msg in result["failed"]:
+                    print(f"  WARNING: {repo_name}/{branch} not updated: {msg}")
+
+        original = get_current_branch(repo_path) or get_head_hash(repo_path)
+        current = original
+        dirty = has_uncommitted_changes(repo_path)
+
+        def select(branch: str) -> bool:
+            nonlocal current
+            target = original if branch in ("default", "") else branch
+            if target == current:
+                return True
+            if dirty:
+                print(f"      WARNING: {repo_name} has uncommitted changes -- "
+                      f"cannot checkout '{target}', skipping branch '{branch}'")
+                return False
+            if not original or not checkout_branch(repo_path, target):
+                print(f"      WARNING: checkout of '{target}' failed in "
+                      f"{repo_name} -- skipping branch '{branch}'")
+                return False
+            current = target
+            return True
+
+        try:
+            yield select
+        finally:
+            if current != original and not checkout_branch(repo_path, original):
+                print(f"      WARNING: could not restore original branch '{original}' in {repo_name}")
 
 
 def _load_config(config_path: str) -> dict:
@@ -99,8 +151,8 @@ def _ensure_memory_dir(client: str) -> Path:
     return mem_dir
 
 
-def _seed_sync_state(client: str, repos: list[dict], mem_dir: Path):
-    """Create sync_state.json from current HEAD hashes so 'make sync' has a baseline."""
+def _seed_sync_state(commits: dict[tuple[str, str], str], mem_dir: Path) -> None:
+    """Seed sync_state.json with exactly the commits successfully crawled."""
     state_path = mem_dir / "sync_state.json"
     state = {}
     if state_path.exists():
@@ -109,19 +161,12 @@ def _seed_sync_state(client: str, repos: list[dict], mem_dir: Path):
         except (json.JSONDecodeError, OSError):
             state = {}
 
-    for repo_config in repos:
-        repo_path = repo_config.get("path", "")
-        repo_name = repo_config.get("name", "")
-        if not repo_path or not Path(repo_path).exists():
-            continue
-        for branch in repo_config.get("branches", ["main"]):
-            key = f"{repo_name}/{branch}"
-            commit = get_head_hash(repo_path, branch)
-            if commit:
-                state[key] = {
-                    "commit": commit,
-                    "synced_at": time.strftime("%Y-%m-%d %H:%M"),
-                }
+    for (repo_name, branch), commit in commits.items():
+        if commit:
+            state[f"{repo_name}/{branch}"] = {
+                "commit": commit,
+                "synced_at": time.strftime("%Y-%m-%d %H:%M"),
+            }
 
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
@@ -132,6 +177,7 @@ def _merge_entities(
     new_entities: list[dict],
     crawled_combos: set[tuple[str, str]],
     incremental: bool,
+    changed_files: list[str] | None = None,
 ) -> list[dict]:
     """Merge freshly-crawled entities into the existing entities.json contents.
 
@@ -158,8 +204,13 @@ def _merge_entities(
         return new_entities
 
     if incremental:
-        # Upsert by (repo, branch, file)
-        by_key = {(e.get("repo"), e.get("branch"), e.get("file")): e for e in existing}
+        # Remove affected entries even if a file was deleted or is now skipped.
+        changed = {f.replace("\\", "/") for f in changed_files or []}
+        by_key = {
+            (e.get("repo"), e.get("branch"), e.get("file")): e for e in existing
+            if (e.get("repo"), e.get("branch")) not in crawled_combos
+            or e.get("file", "").replace("\\", "/") not in changed
+        }
         for e in new_entities:
             by_key[(e.get("repo"), e.get("branch"), e.get("file"))] = e
         return list(by_key.values())
@@ -170,16 +221,46 @@ def _merge_entities(
     return kept + new_entities
 
 
+def _save_graph_delta(
+    edges: list[dict], graph_db_path: str, repo_path: str, branch: str, changed_files: list[str],
+) -> None:
+    """Retire only prior edges owned by the changed files, including deletions."""
+    if not Path(graph_db_path).exists():
+        if edges:
+            save_to_graph_db(edges, graph_db_path)
+        return
+
+    with closing(sqlite3.connect(graph_db_path)) as db:
+        has_edges = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='edges'").fetchone()
+        last_id = db.execute("SELECT MAX(id) FROM edges").fetchone()[0] if has_edges else None
+        if edges:
+            save_to_graph_db(edges, graph_db_path)
+        if last_id is not None:
+            # The graph writer stores branch in metadata on legacy/default rows.
+            with db:
+                db.execute(
+                    r"""DELETE FROM edges WHERE id <= ? AND repo = ?
+                        AND COALESCE(CASE WHEN json_valid(metadata)
+                            THEN json_extract(metadata, '$.branch') END, branch) = ?
+                        AND replace(file, '\', '/') IN (SELECT value FROM json_each(?))""",
+                    (last_id, Path(repo_path).name, branch,
+                     json.dumps([f.replace("\\", "/") for f in changed_files])),
+                )
+
+
 def crawl(
     client: str,
     config_path: str,
-    branches: list[str] = None,
+    branches: list[str] | None = None,
     incremental: bool = False,
     verbose: bool = False,
     changed_files: list[str] | None = None,
     repo_name_filter: str | None = None,
     chunks_only: bool = False,
     fetch: bool = False,
+    embed_changed_files: list[str] | None = None,
+    replace_snapshot: bool = False,
+    stage_delta: bool = False,
 ) -> dict:
     """
     Main crawl function. Orchestrates all ingestion steps.
@@ -198,9 +279,13 @@ def crawl(
         fetch: Switch GitHub account (config 'github_account', if set) and
             fetch + fast-forward each repo's configured branches before
             indexing, so checkouts see current remote state.
+        embed_changed_files: Override the vector file list without narrowing
+            graph/entity discovery (including an empty first release delta).
+        replace_snapshot: Build a new vector snapshot rather than merging.
+        stage_delta: Stage sparse chunks for the subsequent overlay pass.
 
     Returns:
-        Summary dict with counts and timing.
+        Summary dict with counts, timing and skipped_branches (repo/branch keys).
     """
     start_time = time.time()
     config = _load_config(config_path)
@@ -221,7 +306,6 @@ def crawl(
                       f"-- fetch may fail")
 
     # Initialize indexes
-    branch_index = BranchIndex(str(mem_dir / "branch_index.json"))
     graph_db_path = str(mem_dir / "graph.sqlite")
     entities_path = str(mem_dir / "entities.json")
 
@@ -229,8 +313,10 @@ def crawl(
     total_edges = 0
     total_files = 0
     all_entities = []
-    crawled_combos: set[tuple[str, str]] = set()  # (repo, branch) processed this run
+    commits: dict[tuple[str, str], str] = {}
     repos_processed = 0
+    skipped_branches: list[str] = []
+    vector_files = changed_files if embed_changed_files is None else embed_changed_files
 
     for repo_config in repos:
         repo_path = repo_config.get("path", "")
@@ -240,7 +326,9 @@ def crawl(
         if repo_name_filter and repo_name != repo_name_filter:
             continue
 
+        repo_branches = branches or repo_config.get("branches", ["default"])
         if not repo_path or not Path(repo_path).exists():
+            skipped_branches.extend(f"{repo_name}/{b}" for b in repo_branches)
             if verbose:
                 print(f"  SKIP: {repo_name} — path does not exist: {repo_path}")
             continue
@@ -248,65 +336,40 @@ def crawl(
         if verbose:
             print(f"\n  Processing: {repo_name} ({repo_path})")
 
-        # Determine branches to index
-        repo_branches = branches or repo_config.get("branches", ["default"])
-
-        # Fetch + fast-forward the branches we are about to index
-        if fetch:
-            fetch_result = fetch_and_update_branches(repo_path, repo_branches)
-            if not fetch_result["fetched"]:
-                print(f"  WARNING: fetch failed for {repo_name} -- "
-                      f"indexing local state")
-            elif fetch_result["failed"]:
-                for fbranch, msg in fetch_result["failed"]:
-                    print(f"  WARNING: {repo_name}/{fbranch} not updated: {msg}")
-
-        original_branch = get_current_branch(repo_path)
-        # Restore target: branch name, or HEAD hash when detached
-        original_ref = original_branch or get_head_hash(repo_path)
-        repo_dirty = has_uncommitted_changes(repo_path)
-        checked_out = original_branch
-        switched = False
-
-        try:
+        snapshots = repo_config.get("verified_snapshots", {})
+        source = repo_path
+        if snapshots and fetch:
+            raise ValueError("Refresh immutable snapshots before crawling")
+        checkout = (nullcontext(None) if snapshots
+                    else _working_tree(source, repo_name, repo_branches, fetch))
+        with checkout as select:
             for branch in repo_branches:
                 if verbose:
                     print(f"    Branch: {branch}")
 
-                # --- Make the working tree match the branch being indexed.
-                #     Without this, every branch would index the currently
-                #     checked-out branch's files under a wrong branch label. ---
-                target = branch if branch not in ("default", "") else original_branch
-                if target and target != checked_out:
-                    if repo_dirty:
-                        print(f"      WARNING: {repo_name} has uncommitted changes -- "
-                              f"cannot checkout '{target}', skipping branch '{branch}'")
-                        continue
-                    if not checkout_branch(repo_path, target):
-                        print(f"      WARNING: checkout of '{target}' failed in "
-                              f"{repo_name} -- skipping branch '{branch}'")
-                        continue
-                    checked_out = target
-                    switched = True
-
-                # Build absolute paths for changed files if provided
-                abs_changed = None
-                if changed_files:
-                    abs_changed = []
-                    for f in changed_files:
-                        fp = Path(repo_path) / f
-                        if fp.exists():
-                            abs_changed.append(str(fp))
-                    if verbose and abs_changed:
-                        print(f"      (incremental: {len(abs_changed)} changed files)")
+                if snapshots:
+                    from ingest.snapshot import verified_root
+                    repo_path = str(verified_root(repo_config, branch))
+                elif select is None or not select(branch):
+                    skipped_branches.append(f"{repo_name}/{branch}")
+                    continue
 
                 # Classify files — fast path when changed_files is provided
                 if verbose:
                     print("      [1/3] Classifying files...", end="", flush=True)
-                if abs_changed:
-                    classifications = classify_file_list(abs_changed, repo_path)
-                else:
+                if changed_files is None:
                     classifications = classify_directory(repo_path, repo_path)
+                else:
+                    root = Path(repo_path).resolve()
+                    abs_changed = []
+                    for name in dict.fromkeys(changed_files):
+                        relative = Path(name.replace("\\", "/"))
+                        if relative.anchor or ".." in relative.parts:
+                            raise ValueError("changed_files must contain repository-relative paths")
+                        path = Path(repo_path) / relative
+                        if path.is_file() and path.resolve().is_relative_to(root):
+                            abs_changed.append(str(path))
+                    classifications = classify_file_list(abs_changed, repo_path) if abs_changed else []
                 total_files += len(classifications)
                 if verbose:
                     print(f" {len(classifications)} files")
@@ -314,22 +377,18 @@ def crawl(
                 # Extract relationships — only from changed files when available
                 if verbose:
                     print("      [2/3] Extracting relationships...", end="", flush=True)
-                if abs_changed and len(abs_changed) < 200:
-                    # For small change sets, extract from changed files only
-                    # (existing edges from unchanged files are already in graph DB)
+                if changed_files is None:
+                    edges = extract_relationships(repo_path)
+                elif classifications:
                     edges = extract_relationships(repo_path, file_classifications=classifications)
                 else:
-                    edges = extract_relationships(repo_path)
+                    edges = []
                 for edge in edges:
                     edge["branch"] = branch
                 total_edges += len(edges)
                 if verbose:
                     print(f" {len(edges)} edges")
 
-                # Save edges to graph DB
-                save_to_graph_db(edges, graph_db_path)
-
-                # Embed chunks — mtime-based skip handles incremental automatically
                 if verbose:
                     print("      [3/3] Embedding chunks...", flush=True)
                 result = embed_repo(
@@ -340,6 +399,9 @@ def crawl(
                     verbose=verbose,
                     skip_embed=chunks_only,
                     scrub_secrets=config.get("scrub_secrets", True),
+                    changed_files=vector_files,
+                    replace_snapshot=replace_snapshot,
+                    stage_delta=stage_delta,
                 )
                 total_chunks += result.get("chunk_count", 0)
 
@@ -349,12 +411,21 @@ def crawl(
                     chunks = result.get("chunk_count", 0)
                     print(f"      Done: {chunks} chunks from {embedded} files ({skipped} unchanged skipped)")
 
-                # Mark branch as indexed with commit hash for incremental sync
-                commit_hash = get_head_hash(repo_path, branch)
-                branch_index.mark_indexed(repo_name, branch, commit_hash)
+                if changed_files == [] and not vector_files and not (replace_snapshot or stage_delta):
+                    continue
+
+                commit_hash = get_head_hash(source, branch)
+                with _index_lock:
+                    if changed_files is None:
+                        save_to_graph_db(edges, graph_db_path)
+                    elif changed_files:
+                        _save_graph_delta(edges, graph_db_path, repo_path, branch, changed_files)
+                    # BranchIndex loads the entire JSON file in its constructor.
+                    branch_index = BranchIndex(str(mem_dir / "branch_index.json"))
+                    branch_index.mark_indexed(repo_name, branch, commit_hash)
 
                 # Collect entities
-                crawled_combos.add((repo_name, branch))
+                commits[repo_name, branch] = commit_hash
                 for clf in classifications:
                     if clf["classification"] not in ("skip", "unknown"):
                         all_entities.append({
@@ -364,27 +435,19 @@ def crawl(
                             "repo": repo_name,
                             "branch": branch,
                         })
-        finally:
-            # Always restore the branch that was checked out before the crawl
-            if switched and original_ref and checked_out != original_ref:
-                if not checkout_branch(repo_path, original_ref):
-                    print(f"      WARNING: could not restore original branch "
-                          f"'{original_ref}' in {repo_name}")
-
         repos_processed += 1
 
-    # Save entities -- MERGE into the existing entities.json rather than
-    # overwriting.  A targeted/incremental crawl (one repo/branch) must not
-    # erase entities for repos/branches it didn't touch (search_files,
-    # get_secret_flow and impact_analysis all read this global file).
-    all_entities = _merge_entities(
-        entities_path, all_entities, crawled_combos, incremental=bool(changed_files),
-    )
-    with open(entities_path, 'w', encoding='utf-8') as f:
-        json.dump(all_entities, f, indent=2)
+    if commits and changed_files != []:
+        with _index_lock:
+            all_entities = _merge_entities(
+                entities_path, all_entities, set(commits),
+                incremental=changed_files is not None, changed_files=changed_files,
+            )
+            with open(entities_path, 'w', encoding='utf-8') as f:
+                json.dump(all_entities, f, indent=2)
 
     # Build profile and seed state only for full crawls, not incremental syncs
-    if not repo_name_filter and not changed_files:
+    if not repo_name_filter and changed_files is None and commits:
         if verbose:
             print("\n  Building discovered profile...")
 
@@ -400,13 +463,15 @@ def crawl(
         active_branch_file.write_text(default_branch, encoding='utf-8')
 
         # Seed sync_state.json so "make sync" has a baseline
-        _seed_sync_state(client, repos, mem_dir)
+        with _index_lock:
+            _seed_sync_state(commits, mem_dir)
 
     elapsed = time.time() - start_time
 
     summary = {
         "client": client,
         "repos_processed": repos_processed,
+        "skipped_branches": skipped_branches,
         "total_files": total_files,
         "total_chunks": total_chunks,
         "total_edges": total_edges,

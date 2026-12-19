@@ -3,7 +3,10 @@
 
 pyyaml>=6.0
 chromadb>=1.0
-mcp>=1.0
+# Chroma's ONNX tokenizer uses the pre-1.0 truncation and padding APIs.
+tokenizers>=0.20,<1
+# The server imports mcp.server.fastmcp, removed in SDK 2.
+mcp>=1.0,<2
 psutil>=5.9
 pytest>=8.0
 ruff>=0.5

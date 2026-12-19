@@ -555,6 +555,11 @@ make sync WORKERS=4          # optional: use parallel workers for faster sync
 ```
 
 * Runs automatically at 01:00 daily via the `HiveMind-NightlySync` scheduled task (runs `sync_kb_nightly.bat`: branch rotation → sync → HTI index → memory GC)
+* A failed stage is recorded in `memory\sync_log.txt` and returns a nonzero nightly result even if later stages succeed. If Windows denies access to an expired quarantine, GC logs a warning, excludes it from reclaimed space and retries on the next run without changing permissions.
+* The nightly wrapper sets `PYTHONUNBUFFERED=1` for its child processes. Follow stage starts and completed embedding batches with `Get-Content .\memory\sync_log.txt -Tail 20 -Wait`. A long batch may not print anything until it finishes.
+* The optional local Atlas orchestrator calls `sync_kb_nightly.bat` in stages: `--prepare` (rotate and fetch), `--sync` (index without fetching), `--hti`, and `--gc`. The standalone wrapper still runs the complete sequence. Both paths defer HTI to its own stage instead of doing it twice. Only run cleanup with operator approval.
+* A new branch stays pending until vector population succeeds. Interrupted work retries on the next sync. Keep local client configuration, generated indexes, and checkpoint files outside version control. Do not use `--bootstrap` to recover incomplete embeddings: it explicitly trusts current branch tips.
+* New release branches can share unchanged vectors when the configured default branch has a verified compatible index at its current commit. Git identifies changed paths; the graph still covers the whole release. Missing or incompatible baseline evidence requires a full crawl. This does not repair old indexes automatically.
 * Shows which repos have changes
 * Re-indexes only changed files (\~2-5 minutes)
 * **Automatically updates HTI index** (incremental, < 30 seconds for unchanged files)
@@ -675,6 +680,7 @@ Run `make chromadb CLIENT=x` once to populate ChromaDB from existing JSON data. 
 **Optional retrieval upgrades** (all local, no paid services, defaults unchanged):
 - `HIVEMIND_EMBED_MODEL=<sentence-transformers model>` — swap the embedding model (e.g. `BAAI/bge-small-en-v1.5`). Triggers a full re-embed on the next populate; benchmark with `make benchmark` before committing.
 - `HIVEMIND_RERANK_MODEL=<flashrank model>` — swap the FlashRank reranker.
+- If hybrid search is still loading after 70% of the MCP time budget, a local keyword lookup competes for the remaining time. `bm25_timeout_fallback` results are `unscored` leads, not semantic matches. Verify the cited source before relying on them.
 - `contextual_embeddings: true` in a client's `repos.yaml` — embed each chunk with a templated situating context (Anthropic Contextual Retrieval, LLM-free). One-time full re-embed of that client on the next populate; run overnight.
 
 ### Branch overlay dedup

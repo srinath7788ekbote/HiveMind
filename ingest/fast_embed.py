@@ -25,6 +25,7 @@ LRU cache over query text so repeated phrasings are free.
 import logging
 import os
 from collections import OrderedDict
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +120,17 @@ def _load_st(cfg: dict):
             kwargs["backend"] = cfg["backend"]
             if cfg.get("onnx_file"):
                 kwargs["model_kwargs"] = {"file_name": cfg["onnx_file"]}
-        model = SentenceTransformer(cfg["model"], **kwargs)
+        model_source = cfg["model"]
+        if cfg.get("onnx_file") and not Path(model_source).is_dir():
+            from huggingface_hub import try_to_load_from_cache
+            cached = try_to_load_from_cache(model_source, "config.json")
+            if isinstance(cached, str):
+                directory = Path(cached).parent
+                if (directory / cfg["onnx_file"]).is_file():
+                    # Avoid Hub tree requests when the requested ONNX revision is local.
+                    model_source = str(directory)
+                    kwargs["local_files_only"] = True
+        model = SentenceTransformer(model_source, **kwargs)
         if cfg.get("max_seq"):
             model.max_seq_length = int(cfg["max_seq"])
         _st_cache[stamp] = model
@@ -194,6 +205,8 @@ def embed_texts(
     batch_size: int = 256,
     verbose: bool = False,
     is_query: bool = False,
+    *,
+    model_stamp: str | None = None,
 ) -> list[list[float]]:
     """
     Compute embeddings for a list of texts with the active ingest model.
@@ -208,7 +221,7 @@ def embed_texts(
     if not texts:
         return []
 
-    cfg = _active_config
+    cfg = _active_config if model_stamp is None else _REGISTRY_BY_STAMP[model_stamp]
 
     # sentence-transformers model — prompt-aware, normalized.
     if cfg["kind"] != "default":
@@ -307,15 +320,7 @@ def embed_query_for_stamp(stamp: str | None, text: str) -> list[float]:
         return list(cached)
 
     cfg = _REGISTRY_BY_STAMP.get(base) or _REGISTRY_BY_KEY[DEFAULT_MODEL_KEY]
-    if cfg["kind"] == "default":
-        embedding = list(get_chromadb_ef()([text])[0])
-    else:
-        vec = _load_st(cfg).encode(
-            [text],
-            prompt_name=(cfg.get("query_prompt") or None),
-            normalize_embeddings=True,
-        )[0]
-        embedding = vec.tolist()
+    embedding = embed_texts([text], is_query=True, model_stamp=cfg["stamp"])[0]
 
     _routed_query_cache[key] = tuple(embedding)
     while len(_routed_query_cache) > QUERY_EMBED_CACHE_SIZE:

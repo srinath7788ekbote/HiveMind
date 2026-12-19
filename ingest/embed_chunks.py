@@ -13,12 +13,15 @@ import os
 import sys
 import time
 from pathlib import Path
+from threading import Lock
 from typing import Optional
 
 
 # Default chunk settings
 DEFAULT_CHUNK_SIZE = 500  # characters
 DEFAULT_CHUNK_OVERLAP = 50  # characters
+_CHROMA_LOCK = Lock()
+_BATCH_SIZE = 500
 
 
 def _chunk_text(text: str, chunk_size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_CHUNK_OVERLAP) -> list[str]:
@@ -109,7 +112,7 @@ def _file_to_chunks(
 
     try:
         text = p.read_text(encoding='utf-8')
-    except (UnicodeDecodeError, OSError):
+    except UnicodeDecodeError:
         return []
 
     if not text.strip():
@@ -203,25 +206,78 @@ def _file_to_chunks(
     return results
 
 
-def _write_json_chunks(mem: Path, collection_name: str, all_chunks: list[dict]):
-    """Write chunks to JSON file for fallback search."""
-    json_store = mem / "vectors" / f"{collection_name}.json"
+def _write_json_chunks(json_store: Path, all_chunks: list[dict], touched: set[str] | None) -> None:
+    """Replace affected files, including any obsolete trailing chunks."""
     json_store.parent.mkdir(parents=True, exist_ok=True)
+    if touched is not None and json_store.exists():
+        with json_store.open(encoding="utf-8") as f:
+            prior = json.load(f)
+        kept = [c for c in prior
+                if _normalize_path_key(c["metadata"]["file_path"]) not in touched]
+        all_chunks = kept + all_chunks
 
+    pending = json_store.with_name(json_store.name + ".pending")
+    with pending.open("w", encoding="utf-8") as f:
+        json.dump(all_chunks, f, indent=1)
+    pending.replace(json_store)
+
+
+def _reconcile_chroma(mem: Path, name: str, touched: set[str],
+                      chunks: list[dict], verbose: bool) -> None:
+    """Compare against persisted vectors, not JSON (which may be chunks-only)."""
+    try:
+        import chromadb
+        from ingest.fast_embed import active_stamp, embed_texts, get_chromadb_ef, use_client_model
+    except ImportError:
+        return
+
+    from ingest.context_prefix import build_embed_text
+
+    use_client_model(mem.name)
+    contextual = _client_contextual(mem.name)
+    stamp = active_stamp() + ("+ctx1" if contextual else "")
+    paths = sorted(touched)
     existing = {}
-    if json_store.exists():
-        try:
-            with open(json_store, 'r', encoding='utf-8') as f:
-                existing_list = json.load(f)
-                existing = {c["id"]: c for c in existing_list}
-        except (json.JSONDecodeError, OSError):
-            existing = {}
+    with _CHROMA_LOCK:
+        client = chromadb.PersistentClient(path=str(mem / "vectors"))
+        collection = client.get_or_create_collection(
+            name=name, metadata={"hnsw:space": "cosine"}, embedding_function=get_chromadb_ef(),
+        )
+        for i in range(0, len(paths), _BATCH_SIZE):
+            rows = collection.get(
+                where={"file_path": {"$in": paths[i:i + _BATCH_SIZE]}}, include=["metadatas"],
+            )
+            existing.update(zip(rows["ids"], rows["metadatas"]))
 
-    for chunk in all_chunks:
-        existing[chunk["id"]] = chunk
+    texts, changed, updates = [], [], []
+    for chunk in chunks:
+        text = build_embed_text(chunk) if contextual else chunk["text"]
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        meta = dict(chunk["metadata"], content_hash=digest, embedding_model=stamp)
+        old = existing.pop(chunk["id"], None) or {}
+        if old.get("embedding_model") != stamp or old.get("content_hash") != digest:
+            texts.append(text)
+            changed.append((chunk, meta))
+        elif old != meta:
+            updates.append((chunk["id"], meta))
 
-    with open(json_store, 'w', encoding='utf-8') as f:
-        json.dump(list(existing.values()), f, indent=1)
+    # Only Chroma access is serialized; different repositories can embed concurrently.
+    embeddings = embed_texts(texts, verbose=verbose) if texts else []
+    obsolete = list(existing)
+    with _CHROMA_LOCK:
+        for i in range(0, len(changed), _BATCH_SIZE):
+            batch = changed[i:i + _BATCH_SIZE]
+            collection.upsert(
+                ids=[c["id"] for c, _ in batch],
+                documents=[c["text"] for c, _ in batch],
+                metadatas=[meta for _, meta in batch],
+                embeddings=embeddings[i:i + _BATCH_SIZE],
+            )
+        for i in range(0, len(updates), _BATCH_SIZE):
+            batch = updates[i:i + _BATCH_SIZE]
+            collection.update(ids=[cid for cid, _ in batch], metadatas=[m for _, m in batch])
+        for i in range(0, len(obsolete), _BATCH_SIZE):
+            collection.delete(ids=obsolete[i:i + _BATCH_SIZE])
 
 
 def _normalize_path_key(path: str) -> str:
@@ -248,7 +304,7 @@ def _load_embed_state(mem: Path, collection_name: str) -> dict:
             raw = json.loads(state_file.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             pass
-    if not raw:
+    else:
         # Fall back to legacy location (vectors/.name.state.json)
         legacy = mem / "vectors" / f".{collection_name}.state.json"
         if legacy.exists():
@@ -350,11 +406,14 @@ def embed_repo(
     verbose: bool = False,
     skip_embed: bool = False,
     scrub_secrets: bool = True,
+    changed_files: list[str] | None = None,
+    replace_snapshot: bool = False,
+    stage_delta: bool = False,
 ) -> dict:
     """
     Embed all relevant files from a repository into ChromaDB.
 
-    Incremental: skips files whose mtime hasn't changed since last run.
+    Without an explicit file list, use the collection's mtime checkpoint.
 
     Args:
         repo_path: Absolute path to the repo.
@@ -370,6 +429,12 @@ def embed_repo(
         scrub_secrets: Redact secret values from chunk text before indexing
             (default True). Per-client opt-out via ``scrub_secrets: false``
             in repos.yaml; global opt-out via HIVEMIND_SCRUB_SECRETS=0.
+        changed_files: Repo-relative paths to reconcile, including deleted files.
+            An explicit list bypasses mtimes and avoids a repository walk.
+        replace_snapshot: In chunks-only mode, replace the entire JSON snapshot
+            and checkpoint with the selected files, even for an empty list.
+        stage_delta: Write a chunks-only snapshot to .delta for overlay hydration
+            without changing the published JSON or checkpoint.
 
     Returns:
         dict with keys: chunk_count, file_count, collection_name, skipped_files
@@ -379,13 +444,20 @@ def embed_repo(
 
     repo = Path(repo_path)
     mem = Path(memory_dir)
-    mem.mkdir(parents=True, exist_ok=True)
 
     if file_extensions is None:
         file_extensions = {'.tf', '.yaml', '.yml', '.md', '.json', '.hcl', '.tfvars'}
 
     if collection_name is None:
         collection_name = repo.name
+    if stage_delta and not skip_embed:
+        raise ValueError("stage_delta requires skip_embed=True")
+    snapshot = skip_embed and (replace_snapshot or stage_delta)
+    if changed_files == [] and not snapshot:
+        return {"chunk_count": 0, "file_count": 0, "collection_name": collection_name,
+                "skipped_files": 0}
+    if not repo.is_dir():
+        raise NotADirectoryError(repo)
 
     # Skip binary/irrelevant extensions
     skip_extensions = {
@@ -393,16 +465,24 @@ def embed_repo(
         '.gz', '.exe', '.dll', '.bin', '.pyc', '.lock',
     }
 
-    # Load mtime checkpoint for incremental embedding
-    embed_state = _load_embed_state(mem, collection_name)
+    embed_state = {} if snapshot else _load_embed_state(mem, collection_name)
+    touched: set[str] = set()
+    unseen: set[str] = set()
+    root = repo.resolve()
+    if changed_files is None:
+        candidates = repo.rglob("*")
+        unseen = {path for path in embed_state if Path(path).suffix.lower() in file_extensions}
+    else:
+        paths = [Path(_normalize_path_key(path)) for path in dict.fromkeys(changed_files)]
+        if any(p.anchor or ".." in p.parts for p in paths):
+            raise ValueError("changed_files must contain repository-relative paths")
+        candidates = (repo / path for path in paths)
 
     all_chunks = []
     file_count = 0
     skipped_files = 0
 
-    for file_path in repo.rglob("*"):
-        if not file_path.is_file():
-            continue
+    for file_path in candidates:
         if file_path.suffix.lower() in skip_extensions:
             continue
         if file_path.suffix.lower() not in file_extensions:
@@ -411,24 +491,29 @@ def embed_repo(
         if '.git' in file_path.parts:
             continue
 
-        # Incremental: skip files whose mtime hasn't changed
-        try:
-            rel_path = _normalize_path_key(str(file_path.relative_to(repo)))
-        except ValueError:
-            rel_path = _normalize_path_key(str(file_path))
+        rel_path = file_path.relative_to(repo).as_posix()
+        unseen.discard(rel_path)
+        if rel_path in touched:
+            continue
+        if not file_path.is_file():
+            if changed_files is not None or rel_path in embed_state:
+                touched.add(rel_path)
+            continue
 
         current_mtime = int(file_path.stat().st_mtime)
         prev_mtime = embed_state.get(rel_path)
-        if prev_mtime is not None and prev_mtime >= current_mtime:
+        if changed_files is None and prev_mtime is not None and prev_mtime >= current_mtime:
             skipped_files += 1
             continue
 
+        touched.add(rel_path)
+        if not file_path.resolve().is_relative_to(root):
+            continue
         chunks = _file_to_chunks(str(file_path), str(repo), branch, chunk_size,
                                  scrub_secrets=scrub_secrets)
         if chunks:
             all_chunks.extend(chunks)
             file_count += 1
-            # Record mtime for this file (will be persisted at end)
             embed_state[rel_path] = current_mtime
             if verbose and file_count % 50 == 0:
                 print(f"             {file_count} files chunked ({len(all_chunks)} chunks)...", flush=True)
@@ -438,101 +523,24 @@ def embed_repo(
             print(f"             {skipped_files} unchanged files skipped", flush=True)
         print(f"             {file_count} files -> {len(all_chunks)} chunks to embed", flush=True)
 
-    if not all_chunks:
-        # Still save state so skipped files stay cached
-        _save_embed_state(mem, collection_name, embed_state)
-        return {"chunk_count": 0, "file_count": 0, "collection_name": collection_name,
-                "skipped_files": skipped_files}
-
-    if skip_embed:
-        # Chunks-only mode: JSON + state, no ChromaDB / model work
-        _write_json_chunks(mem, collection_name, all_chunks)
-        _save_embed_state(mem, collection_name, embed_state)
-        return {
-            "chunk_count": len(all_chunks),
-            "file_count": file_count,
-            "skipped_files": skipped_files,
-            "collection_name": collection_name,
-            "skip_embed": True,
-        }
-
-    # Try to use ChromaDB for vector storage
-    try:
-        import chromadb
-        from ingest.fast_embed import embed_texts, get_chromadb_ef, use_client_model, active_stamp
-
-        # Route to THIS client's embedding model (repos.yaml embedding_model)
-        # before embedding, so an incremental sync writes vectors in the same
-        # space/dimension the collection was built with.  Without this, a client
-        # on a non-default model (e.g. Gemma, 768-dim) would get 384-dim MiniLM
-        # vectors written into it -- a hard dimension-mismatch failure.
-        client_name = mem.name
-        use_client_model(client_name)
-
-        # Match populate's contextual setting so incremental chunks embed in the
-        # same space and carry the same stamp as the client's full re-embed.
-        contextual = _client_contextual(client_name)
-        stamp = active_stamp() + ("+ctx1" if contextual else "")
-
-        def _embed_text(chunk):
-            if not contextual:
-                return chunk["text"]
-            try:
-                from ingest.context_prefix import build_embed_text
-                return build_embed_text(chunk)
-            except Exception:
-                return chunk["text"]
-
-        ef = get_chromadb_ef()
-        client = chromadb.PersistentClient(path=str(mem / "vectors"))
-
-        all_texts = [_embed_text(c) for c in all_chunks]
-
-        # Pre-compute all embeddings (runs in seconds, not minutes)
-        if verbose:
-            print(f"             Computing embeddings for {len(all_texts)} chunks ({stamp})...", flush=True)
-        all_embeddings = embed_texts(all_texts, verbose=verbose)
-
-        collection = client.get_or_create_collection(
-            name=collection_name,
-            metadata={"hnsw:space": "cosine"},
-            embedding_function=ef,
-        )
-
-        # Upsert with pre-computed embeddings.  Stamp each chunk with the model
-        # so query routing and populate's delta see the right embedding space.
-        batch_size = 500
-        total_batches = (len(all_chunks) + batch_size - 1) // batch_size
-        for batch_num, i in enumerate(range(0, len(all_chunks), batch_size), 1):
-            batch = all_chunks[i:i + batch_size]
-            batch_embeds = all_embeddings[i:i + batch_size]
-            metas = []
-            for c in batch:
-                m = dict(c.get("metadata") or {})
-                m["embedding_model"] = stamp
-                metas.append(m)
-            collection.upsert(
-                ids=[c["id"] for c in batch],
-                documents=[c["text"] for c in batch],
-                metadatas=metas,
-                embeddings=batch_embeds,
-            )
-            if verbose:
-                print(f"             Upserted batch {batch_num}/{total_batches} ({min(i + batch_size, len(all_chunks))}/{len(all_chunks)} chunks)", flush=True)
-
-        # Also write JSON for fallback / non-ChromaDB queries
-        _write_json_chunks(mem, collection_name, all_chunks)
-
-    except ImportError:
-        # Fallback: store as JSON for basic search
-        _write_json_chunks(mem, collection_name, all_chunks)
+    touched.update(unseen)
+    for path in touched.difference(c["metadata"]["file_path"] for c in all_chunks):
+        embed_state.pop(path, None)
+    if touched and not skip_embed:
+        _reconcile_chroma(mem, collection_name, touched, all_chunks, verbose)
+    if touched or snapshot:
+        suffix = "delta" if stage_delta else "json"
+        _write_json_chunks(mem / "vectors" / f"{collection_name}.{suffix}", all_chunks,
+                           None if snapshot else touched)
 
     # Persist mtime state so next run skips unchanged files
-    _save_embed_state(mem, collection_name, embed_state)
+    if not stage_delta:
+        _save_embed_state(mem, collection_name, embed_state)
 
     return {
         "chunk_count": len(all_chunks),
         "file_count": file_count,
         "skipped_files": skipped_files,
         "collection_name": collection_name,
+        **({"skip_embed": True} if skip_embed else {}),
     }

@@ -67,11 +67,12 @@ MAX_MEMORY_PERCENT = 80        # pause if RAM exceeds this %
 MEMORY_PAUSE_SECS = 30         # how long to pause when RAM is high
 HASH_PAGE_SIZE = 2000          # source chunks per page when building hash map
 DEFAULT_EMBED_BATCH_SECS = 2.0  # fallback per-batch embed time for estimates
+ReleaseSelection = tuple[list[str], str]  # Git paths and verified base snapshot
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from ingest.fast_embed import active_stamp, use_client_model  # noqa: E402
+from ingest.fast_embed import MINILM_STAMP, active_stamp, use_client_model  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Client discovery (shared pattern)
@@ -655,7 +656,8 @@ def _client_contextual(client: str, project_root: Path | None = None) -> bool:
 
 
 def _stream_base_for_overlay(
-    collection, page_size: int = HASH_PAGE_SIZE
+    collection, page_size: int = HASH_PAGE_SIZE,
+    *, expected: dict[str, tuple[str, str, str]] | None = None,
 ) -> tuple[dict[str, str], dict[str, list[str]], str]:
     """Stream base metadata once -> (hash_id_map, per-file hash lists, fingerprint).
 
@@ -679,6 +681,10 @@ def _stream_base_for_overlay(
         for cid, meta in zip(ids, metas):
             meta = meta or {}
             h = meta.get("content_hash")
+            if expected is not None and expected.pop(cid, None) != (
+                meta.get("file_path"), h, meta.get("embedding_model"),
+            ):
+                raise ValueError("base records no longer match the chunk snapshot and model")
             if not h:
                 continue
             if h not in hash_map:
@@ -690,7 +696,79 @@ def _stream_base_for_overlay(
         if len(ids) < page_size:
             break
         offset += len(ids)
+    if expected:
+        raise ValueError("incomplete base collection")
     return hash_map, file_hashes, compute_fingerprint(all_hashes)
+
+
+def _release_snapshot(
+    vectors_dir: Path, base_name: str, contextual: bool,
+) -> tuple[str, list[dict], dict[str, tuple[str, str, str]]]:
+    """Pin the full JSON and verify every metadata record, including contextual hashes."""
+    from ingest.overlay_manifest import manifest_path
+
+    if manifest_path(vectors_dir, base_name).exists():
+        raise ValueError("cannot inherit from another overlay")
+    raw = (vectors_dir / f"{base_name}.json").read_bytes()
+    model = _effective_model_name(contextual)
+    token = hashlib.sha256(f"{base_name}\0{model}\0".encode())
+    token.update(raw)
+    chunks = json.loads(raw)
+    if not isinstance(chunks, list) or not chunks:
+        raise ValueError("missing base chunks")
+    expected = {}
+    for chunk in chunks:
+        meta = chunk["metadata"]
+        path = meta["file_path"]
+        if not path or not isinstance(meta["chunk_index"], int) or chunk["id"] in expected:
+            raise ValueError("invalid base chunk identity")
+        expected[chunk["id"]] = (path, _chunk_match_hash(chunk, contextual), model)
+    return token.hexdigest(), chunks, expected
+
+
+def prepare_release(client: str, base_collection: str, project_root: Path) -> str | None:
+    """Return a snapshot token only when a sparse crawl can safely inherit the base."""
+    vectors_dir = project_root / "memory" / client / "vectors"
+    try:
+        if not _client_dedup_branches(client, project_root):
+            return None
+        use_client_model(client, project_root)
+        token, chunks, expected = _release_snapshot(
+            vectors_dir, base_collection, _client_contextual(client, project_root),
+        )
+        import chromadb
+        base = chromadb.PersistentClient(path=str(vectors_dir)).get_collection(base_collection)
+        if base.count() != len(chunks):
+            return None
+        _stream_base_for_overlay(base, expected=expected)
+        return token
+    except Exception as exc:
+        print(f"  Overlay base {base_collection} unavailable ({type(exc).__name__}); full crawl")
+        return None
+
+
+def _inherit_chunks(
+    base_chunks: list[dict], staged: list[dict], changed: list[str], branch: str,
+) -> list[dict]:
+    """Re-key inherited chunks for branch-local BM25, omitting removals and replacements."""
+    from ingest.embed_chunks import _compute_chunk_id
+
+    paths = {p.replace("\\", "/") for p in changed}
+    if not isinstance(staged, list) or any(
+        c["metadata"]["file_path"] not in paths or c["metadata"]["branch"] != branch
+        for c in staged
+    ):
+        raise ValueError("unexpected staged release chunks")
+    inherited = []
+    for chunk in base_chunks:
+        meta = chunk["metadata"]
+        path = meta["file_path"]
+        if path not in paths:
+            inherited.append({
+                **chunk, "id": _compute_chunk_id(path, meta["chunk_index"], branch),
+                "metadata": {**meta, "branch": branch},
+            })
+    return inherited + staged
 
 
 def _classify_overlay_membership(
@@ -789,6 +867,8 @@ def _populate_collection_overlay(
     sleep_secs: int,
     max_mem_pct: float,
     contextual: bool = False,
+    selection: ReleaseSelection | None = None,
+    branch: str = "",
 ) -> dict | None:
     """Build a non-default collection as an overlay of its base collection.
 
@@ -821,7 +901,16 @@ def _populate_collection_overlay(
 
     # Recompute overlay membership on EVERY run -- this is what makes
     # base drift safe (a file identical at build time may diverge later).
-    hash_map, base_file_hashes, fingerprint = _stream_base_for_overlay(base)
+    expected = None
+    if selection is not None:
+        paths, original_token = selection
+        token, base_chunks, expected = _release_snapshot(vectors_dir, base_name, contextual)
+        if token != original_token or base.count() != len(base_chunks):
+            raise ValueError("base changed after release selection; retry sync")
+        staged = json.loads((vectors_dir / f"{col_name}.delta").read_bytes())
+        chunks = _inherit_chunks(base_chunks, staged, paths, branch)
+        del base_chunks
+    hash_map, base_file_hashes, fingerprint = _stream_base_for_overlay(base, expected=expected)
     if not hash_map:
         print(f"    Overlay: no content hashes in '{base_name}' -- "
               f"falling back to full collection")
@@ -830,6 +919,18 @@ def _populate_collection_overlay(
     overlay_chunks, shadowed_files, shared_files = _classify_overlay_membership(
         chunks, base_file_hashes, contextual,
     )
+    overlay_fingerprint = hashlib.sha256(
+        json.dumps(overlay_chunks, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+    def publish_snapshot() -> None:
+        if selection is None:
+            return
+        tmp = vectors_dir / f"{col_name}.json.tmp"
+        with tmp.open("w", encoding="utf-8") as stream:
+            json.dump(chunks, stream, indent=1)
+        tmp.replace(vectors_dir / f"{col_name}.json")
+        (vectors_dir / f"{col_name}.delta").unlink(missing_ok=True)
 
     old_col = None
     old_count = 0
@@ -843,12 +944,16 @@ def _populate_collection_overlay(
     manifest = load_manifest(vectors_dir, col_name)
     if (
         manifest is not None
+        and old_col is not None
+        and manifest.get("base_collection") == base_name
+        and manifest.get("overlay_fingerprint") == overlay_fingerprint
         and manifest.get("base_fingerprint") == fingerprint
         and manifest.get("embedding_model") == model_name
         and set(manifest.get("shadowed_files") or []) == set(shadowed_files)
         and (manifest.get("stats") or {}).get("overlay_chunks") == len(overlay_chunks)
         and old_count == len(overlay_chunks)
     ):
+        publish_snapshot()
         print(f"  Skipping {col_name} -- overlay up to date "
               f"({old_count:,} own chunks, base fingerprint unchanged)")
         return {"skipped": True, "copied": 0, "embedded": 0, "batch_times": [],
@@ -944,14 +1049,17 @@ def _populate_collection_overlay(
     )
     _copy_collection_records(staging, final, batch_size)
 
-    write_manifest(vectors_dir, col_name, build_manifest(
+    manifest = build_manifest(
         base_collection=base_name,
         embedding_model=model_name,
         base_fingerprint=fingerprint,
         shadowed_files=shadowed_files,
         overlay_chunks=len(overlay_chunks),
         shared_files=shared_files,
-    ))
+    )
+    manifest["overlay_fingerprint"] = overlay_fingerprint
+    write_manifest(vectors_dir, col_name, manifest)
+    publish_snapshot()
 
     try:
         db.delete_collection(staging_name)
@@ -1002,7 +1110,7 @@ def _restamp_collection(collection, page_size: int = HASH_PAGE_SIZE) -> dict:
             if not m.get("content_hash"):
                 m["content_hash"] = _chunk_content_hash(doc or "")
                 hashed += 1
-            m["embedding_model"] = EMBEDDING_MODEL_NAME
+            m["embedding_model"] = MINILM_STAMP
             new_metas.append(m)
         # update() touches metadata only -- no documents/embeddings passed,
         # so the embedding function is never invoked
@@ -1019,7 +1127,7 @@ def restamp(client: str, collections: list[str] | None = None,
     """Restamp legacy (unstamped) collections in place so delta/overlay can use them.
 
     Only collections whose stamp is missing (None) are restamped -- those were
-    embedded with the current model before stamping existed.  A collection
+    embedded with the historical MiniLM model before stamping existed.  A collection
     stamped with a DIFFERENT model is left alone (its embeddings are from
     another model; restamping would be a lie -- re-embed it instead).
     Already-current collections are skipped.
@@ -1050,7 +1158,7 @@ def restamp(client: str, collections: list[str] | None = None,
                 continue
             col = db.get_collection(name)
             stamp = _get_collection_model_stamp(col)
-            if stamp == EMBEDDING_MODEL_NAME:
+            if stamp == MINILM_STAMP:
                 print(f"  {name}: already stamped -- skipping")
                 skipped.append(name)
                 continue
@@ -1207,6 +1315,7 @@ def populate(
     collections: list[str] | None = None,
     project_root: Path | None = None,
     contextual: bool | None = None,
+    delta_files_by_collection: dict[str, ReleaseSelection] | None = None,
 ) -> dict:
     """Load JSON vector files into ChromaDB with rate limiting. Returns summary dict.
 
@@ -1219,6 +1328,8 @@ def populate(
     override); None reads the per-client `contextual_embeddings` flag from
     repos.yaml.  Switching modes changes the model stamp and triggers a full
     re-embed on the affected collections.
+    delta_files_by_collection: staged .delta snapshots keyed by collection,
+    each paired with Git paths and the token returned by prepare_release.
     """
     root = project_root or PROJECT_ROOT
     vectors_dir = root / "memory" / client / "vectors"
@@ -1247,6 +1358,7 @@ def populate(
         summary = _populate_locked(
             client, vectors_dir, batch_size, sleep_secs, max_mem_pct,
             dry_run, delta, dedup_branches, collections, root, contextual,
+            delta_files_by_collection,
         )
     finally:
         _release_lock(client, root)
@@ -1278,6 +1390,7 @@ def _populate_locked(
     collections: list[str] | None,
     root: Path,
     contextual: bool = False,
+    delta_files_by_collection: dict[str, ReleaseSelection] | None = None,
 ) -> dict:
     """populate() body, executed while holding the per-client lockfile."""
     # Check for DB lock before starting
@@ -1286,10 +1399,15 @@ def _populate_locked(
         return {"client": client, "total_embedded": 0, "collections_done": 0, "skipped_lock": True}
 
     valid = _get_valid_collections(client, root)
-    json_files = _load_json_files(vectors_dir, valid)
+    selections = delta_files_by_collection or {}
     if collections is not None:
         wanted = set(collections)
-        json_files = [(n, c) for n, c in json_files if n in wanted]
+        valid = wanted if valid is None else wanted & valid
+        selections = {k: v for k, v in selections.items() if k in wanted}
+    json_files = _load_json_files(vectors_dir, valid)
+    if selections:
+        json_files = [(n, c) for n, c in json_files if n not in selections]
+        json_files.extend((name, []) for name in selections)
     if not json_files:
         print("  No JSON vector files found.")
         return {"client": client, "total_embedded": 0, "collections_done": 0}
@@ -1347,6 +1465,11 @@ def _populate_locked(
             delta and dedup_branches and info and not info["is_default"]
             and info["default_collection"] != col_name
         )
+        selection = selections.get(col_name)
+        if selection is not None and not overlay_eligible:
+            print(f"  ERROR: {col_name} no longer eligible for release overlay")
+            collections_failed += 1
+            continue
         if overlay_eligible:
             print(f"  Processing collection: {col_name} "
                   f"({chunk_count:,} chunks, overlay mode)")
@@ -1355,8 +1478,10 @@ def _populate_locked(
                 overlay_stats = _populate_collection_overlay(
                     db, ef, col_name, chunks, info["default_collection"],
                     vectors_dir, batch_size, sleep_secs, max_mem_pct,
-                    contextual,
+                    contextual, selection, info["branch"],
                 )
+                if selection is not None and overlay_stats is None:
+                    raise ValueError("base unavailable after release selection; retry sync")
             except Exception as exc:
                 print(f"  ERROR: {col_name} failed ({type(exc).__name__}: "
                       f"{str(exc)[:120]}) -- continuing with next collection\n")

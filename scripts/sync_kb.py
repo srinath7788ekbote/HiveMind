@@ -132,7 +132,9 @@ def _load_state(client: str, project_root: Path | None = None) -> dict:
 def _save_state(client: str, state: dict, project_root: Path | None = None):
     p = _state_path(client, project_root)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    tmp = p.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    tmp.replace(p)
 
 
 def _bootstrap_state_from_branch_index(
@@ -274,19 +276,19 @@ def _git_changed_files(repo_path: str, branch: str, since_commit: str | None = N
     try:
         if since_commit:
             result = subprocess.run(
-                ["git", "diff", "--name-only", since_commit, ref],
+                ["git", "diff", "--no-renames", "--name-only", "-z", since_commit, ref],
                 capture_output=True, text=True, cwd=repo_path, timeout=30,
             )
         else:
             result = subprocess.run(
-                ["git", "ls-tree", "-r", "--name-only", ref],
+                ["git", "ls-tree", "-rz", "--name-only", ref],
                 capture_output=True, text=True, cwd=repo_path, timeout=30,
             )
         if result.returncode == 0:
-            return [f for f in result.stdout.strip().split("\n") if f]
-    except Exception:
-        pass
-    return []
+            return [f for f in result.stdout.split("\0") if f]
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        raise RuntimeError(f"Cannot enumerate changes for {branch}") from exc
+    raise RuntimeError(f"Git could not enumerate changes for {branch}")
 
 
 def _git_head_commit(repo_path: str, branch: str) -> str | None:
@@ -335,10 +337,13 @@ def _sync_repo_branch(
         return {"status": "error", "files_changed": 0, "new_commit": None,
                 "message": f"cannot resolve {branch}"}
 
-    if not force and prev_commit == head:
+    if not force and not prev.get("pending_population") and prev_commit == head:
         return {"status": "up_to_date", "files_changed": 0, "new_commit": head}
 
-    changed = _git_changed_files(repo_path, branch, prev_commit if not force else None)
+    try:
+        changed = _git_changed_files(repo_path, branch, prev_commit if not force else None)
+    except RuntimeError as exc:
+        return {"status": "error", "files_changed": 0, "new_commit": None, "message": str(exc)}
     return {"status": "changed", "files_changed": len(changed),
             "changed_file_list": changed, "new_commit": head}
 
@@ -593,6 +598,8 @@ def sync_client(
     project_root: Path | None = None,
     fetch: bool = False,
     max_workers: int = 1,
+    fetch_only: bool = False,
+    skip_hti: bool = False,
 ) -> dict:
     """
     Sync a single client. Returns summary dict.
@@ -606,15 +613,15 @@ def sync_client(
     state = _load_state(client, root)
 
     # Fetch latest from remotes and update local branches if requested
-    if fetch:
+    errors = 0
+    if fetch or fetch_only:
         account = config.get("github_account")
         if account:
             from sync.git_utils import switch_github_account
             if switch_github_account(account):
                 print(f"  [>] GitHub account: {account}")
             else:
-                print(f"  [!] Could not switch GitHub account to '{account}' "
-                      f"-- fetch may fail")
+                raise RuntimeError("Could not select the configured GitHub account")
         fetched_repos = set()
         for repo in repos:
             repo_name = repo.get("name", "unknown")
@@ -623,6 +630,8 @@ def sync_client(
             if repo_filter and repo_name != repo_filter:
                 continue
             if not repo_path or not Path(repo_path).exists():
+                print(f"  [X] {repo_name}: missing repository")
+                errors += 1
                 continue
             if branch_filter:
                 branches = [branch_filter] if branch_filter in branches else []
@@ -632,6 +641,7 @@ def sync_client(
                     print(" done")
                 else:
                     print(" FAILED (fetch)")
+                    errors += 1
                     fetched_repos.add(repo_path)
                     continue
                 fetched_repos.add(repo_path)
@@ -642,26 +652,15 @@ def sync_client(
                     print(f"      {branch}: {msg}")
                 else:
                     print(f"      {branch}: FAILED ({msg})")
+                    errors += 1
 
-    # Auto-bootstrap: if no sync state exists, seed from current HEAD commits
-    # so we don't re-index everything on the first sync.
-    if not state:
-        print("  [i] No sync state found — bootstrapping from current HEAD commits...")
-        state = _bootstrap_state_from_branch_index(client, repos, root)
-        if state:
-            print("      Run 'make sync' again to detect only new changes.")
-            return {
-                "client": client,
-                "synced": 0,
-                "skipped": len(repos),
-                "errors": 0,
-                "elapsed": 0.0,
-                "bootstrapped": True,
-            }
+        if fetch_only or errors:
+            return {"client": client, "synced": 0, "skipped": 0, "errors": errors, "elapsed": 0.0}
 
+    # A branch index alone does not prove that vector population finished.
+    # Only the explicit --bootstrap command may seed commits without indexing.
     synced = 0
     skipped = 0
-    errors = 0
     start = time.time()
 
     # --- Phase 1: Collect all repo/branch pairs that need syncing ---
@@ -711,23 +710,50 @@ def sync_client(
     # the default branch instead of triggering a multi-hour full embed.  Existing
     # branches keep the fast incremental path: direct-embed only the changed
     # files and mark them as overlay shadows.
-    new_collections: list[str] = []
+    pending = {}
     if to_sync:
         from ingest.crawl_repos import crawl
+        from sync.config_loader import resolve_default_branch
         vectors_dir = root / "memory" / client / "vectors"
-
-        # crawl writes graph.sqlite (and ChromaDB, for existing branches);
-        # SQLite has no concurrent writers, so serialize crawls within a client.
-        _chromadb_lock = threading.Lock()
+        defaults = {r["name"]: resolve_default_branch(r, config.get("default_branch", "main"))
+                    for r in repos}
+        deltas = {}
 
         # Decide crawl mode per branch BEFORE crawling (crawl creates the JSON).
         sync_plan = []  # (repo, path, branch, changed_list, new_commit, is_new)
         for repo_name, repo_path, branch, changed_list, new_commit in to_sync:
-            is_new = not (vectors_dir / f"{repo_name}_{branch}.json").exists()
+            key = f"{repo_name}/{branch}"
+            is_new = (not (vectors_dir / f"{repo_name}_{branch}.json").exists()
+                      or state.get(key, {}).get("pending_population", False))
+            if is_new:
+                state.setdefault(key, {})["pending_population"] = True
             sync_plan.append(
                 (repo_name, repo_path, branch, changed_list, new_commit, is_new))
-            if is_new:
-                new_collections.append(f"{repo_name}_{branch}")
+        _save_state(client, state, root)
+
+        # Prepare only from a previously completed base at the exact same tip.
+        # A base being rebuilt this run is not a safe source for sparse crawling.
+        rebuilding = {f"{name}/{branch}" for name, _, branch, *_ in sync_plan}
+        for name, path, branch, _, commit, is_new in sync_plan:
+            base = defaults[name]
+            base_key = f"{name}/{base}"
+            if not is_new or force or base_key in rebuilding:
+                continue
+            checkpoint = state.get(base_key, {})
+            base_commit = checkpoint.get("commit")
+            if (not base_commit or checkpoint.get("pending_population")
+                    or base_commit != _git_head_commit(path, base)):
+                continue
+            from ingest.release_delta import release_delta
+            from scripts.populate_chromadb import prepare_release
+
+            paths = release_delta(Path(path), base_commit, commit)
+            if paths is None:
+                continue
+            token = prepare_release(client, f"{name}_{base}", root)
+            if token is not None:
+                deltas[f"{name}_{branch}"] = (paths, token)
+                print(f"  {name}/{branch}: {len(paths)} Git changes vs {base}")
 
         def _crawl_one(repo_name, repo_path, branch, changed_list, is_new):
             """Crawl a single repo/branch. Returns (key, elapsed, error).
@@ -740,16 +766,23 @@ def sync_client(
             try:
                 # When parallel, suppress per-file progress to avoid interleaved output
                 verbose = max_workers <= 1
-                with _chromadb_lock:
-                    crawl(
-                        client=client,
-                        config_path=str(config_path),
-                        branches=[branch],
-                        verbose=verbose,
-                        changed_files=changed_list if changed_list else None,
-                        repo_name_filter=repo_name,
-                        chunks_only=is_new,
-                    )
+                delta = deltas.get(f"{repo_name}_{branch}")
+                result = crawl(
+                    client=client,
+                    config_path=str(config_path),
+                    branches=[branch],
+                    verbose=verbose,
+                    changed_files=None if force or is_new else changed_list,
+                    repo_name_filter=repo_name,
+                    chunks_only=is_new,
+                    replace_snapshot=is_new,
+                    stage_delta=delta is not None,
+                    embed_changed_files=delta[0] if delta is not None else None,
+                )
+                if result.get("skipped_branches"):
+                    raise RuntimeError("branch not crawled; checkout unavailable")
+                if _git_head_commit(repo_path, branch) != new_commit:
+                    raise RuntimeError("branch moved during crawl; retry required")
                 elapsed_branch = time.time() - t0
                 return key, elapsed_branch, None
             except Exception as exc:
@@ -758,6 +791,9 @@ def sync_client(
 
         def _record_synced(repo_name, branch, new_commit, changed_list, is_new):
             """Update state + overlay shadows for a successfully synced branch."""
+            if is_new:
+                pending[f"{repo_name}_{branch}"] = (f"{repo_name}/{branch}", new_commit)
+                return
             # Existing overlays: the changed files diverge by definition, so mark
             # them shadowed.  New branches get a fresh manifest from the overlay
             # populate pass below, so skip the append (and force syncs list every
@@ -768,6 +804,7 @@ def sync_client(
                 "commit": new_commit,
                 "synced_at": time.strftime("%Y-%m-%d %H:%M"),
             }
+            _save_state(client, state, root)
 
         effective_workers = min(max_workers, len(sync_plan))
 
@@ -782,10 +819,9 @@ def sync_client(
                     print(f"    [X] Error re-indexing {key}: {error}")
                     errors += 1
                 else:
-                    print(f"    Synced {key} ({elapsed_branch:.0f}s)")
-                    synced += 1
+                    print(f"    {'Chunked' if is_new else 'Synced'} {key} ({elapsed_branch:.0f}s)")
+                    synced += int(not is_new)
                     _record_synced(repo_name, branch, new_commit, changed_list, is_new)
-                    _save_state(client, state, root)
         else:
             # Parallel crawling
             print(f"\n  Syncing {len(sync_plan)} branches with {effective_workers} workers...")
@@ -804,31 +840,49 @@ def sync_client(
                             print(f"    [X] Error re-indexing {key}: {error}")
                             errors += 1
                         else:
-                            print(f"    Synced {key} ({elapsed_branch:.0f}s)")
-                            synced += 1
+                            print(f"    {'Chunked' if is_new else 'Synced'} {key} ({elapsed_branch:.0f}s)")
+                            synced += int(not is_new)
                             _record_synced(repo_name, branch, new_commit, changed_list, is_new)
-            # Save state once after all parallel workers complete
-            _save_state(client, state, root)
 
     # --- Embed newly-added branches via the branch-delta/overlay path ---
     # New branches were crawled chunks-only above; embed them here so they copy
     # identical chunks from the default-branch collection and embed only their
     # diffs (building overlays when dedup_branches is set).  Scoped to just the
     # new collections so existing overlays aren't re-checked.
-    if new_collections:
+    if pending:
         from scripts.populate_chromadb import (
             populate, BATCH_SIZE, SLEEP_BETWEEN_BATCHES, MAX_MEMORY_PERCENT,
         )
-        print(f"  Embedding {len(new_collections)} new branch(es) "
+        print(f"  Embedding {len(pending)} new branch(es) "
               f"via branch-delta/overlay...")
-        populate(
-            client=client,
-            batch_size=BATCH_SIZE,
-            sleep_secs=SLEEP_BETWEEN_BATCHES,
-            max_mem_pct=MAX_MEMORY_PERCENT,
-            collections=new_collections,
-            project_root=root,
-        )
+        def non_default(collection):
+            repo, branch = pending[collection][0].split("/", 1)
+            return branch != defaults[repo]
+
+        for collection in sorted(pending, key=non_default):
+            key, commit = pending[collection]
+            outcome = populate(
+                client=client,
+                batch_size=BATCH_SIZE,
+                sleep_secs=SLEEP_BETWEEN_BATCHES,
+                max_mem_pct=MAX_MEMORY_PERCENT,
+                collections=[collection],
+                project_root=root,
+                delta_files_by_collection=(
+                    {collection: deltas[collection]} if collection in deltas else None
+                ),
+            )
+            completed = outcome.get("collections_done", 0) + outcome.get("collections_skipped", 0)
+            if (outcome.get("skipped_lock") or outcome.get("interrupted")
+                    or outcome.get("collections_failed") or completed != 1):
+                print(f"  [X] Population incomplete: {key}; will retry", file=sys.stderr)
+                errors += 1
+                continue
+            state[key] = {"commit": commit, "synced_at": time.strftime("%Y-%m-%d %H:%M")}
+            _save_state(client, state, root)
+            synced += 1
+            print(f"    Synced {key}: {outcome.get('total_embedded', 0)} embedded, "
+                  f"{outcome.get('total_copied', 0)} copied")
 
     # Update state for up-to-date branches too (needs separate pass over repos)
     for repo in repos:
@@ -854,7 +908,7 @@ def sync_client(
     _save_state(client, state, root)
 
     # --- HTI incremental sync (fast — only re-indexes changed files) ---
-    if synced > 0:
+    if synced > 0 and not skip_hti:
         try:
             from hivemind_mcp.hti.indexer import index_client as hti_index_client
             hti_result = hti_index_client(client, force=False, project_root=root)
@@ -889,6 +943,8 @@ def sync_all(
     project_root: Path | None = None,
     fetch: bool = False,
     max_workers: int = 1,
+    fetch_only: bool = False,
+    skip_hti: bool = False,
 ):
     """Sync one or many clients, with summary output."""
     root = project_root or PROJECT_ROOT
@@ -914,6 +970,8 @@ def sync_all(
             project_root=root,
             fetch=fetch,
             max_workers=max_workers,
+            fetch_only=fetch_only,
+            skip_hti=skip_hti,
         )
         summaries.append(summary)
 
@@ -923,7 +981,8 @@ def sync_all(
 
     if multi:
         print("\n" + "=" * 60)
-        print("SYNC COMPLETE -- ALL CLIENTS")
+        print("SYNC FINISHED WITH ERRORS" if any(s["errors"] for s in summaries)
+              else "SYNC COMPLETE -- ALL CLIENTS")
         print("=" * 60)
         for s in summaries:
             print(f"  {s['client']:<12} {s['synced']} synced, {s['skipped']} skipped")
@@ -934,6 +993,7 @@ def sync_all(
         s = summaries[0]
         print(f"\nSync complete: {s['synced']} synced, {s['skipped']} skipped, "
               f"{_format_time(s['elapsed'])}")
+    return sum(s["errors"] for s in summaries)
 
 
 # ---------------------------------------------------------------------------
@@ -958,6 +1018,10 @@ def main():
                         help="Skip confirmation prompts (for scheduled runs)")
     parser.add_argument("--fetch", action="store_true",
                         help="Fetch latest from all remotes before syncing")
+    parser.add_argument("--fetch-only", action="store_true",
+                        help="Prepare repository refs without crawling or indexing")
+    parser.add_argument("--skip-hti", action="store_true",
+                        help="Leave HTI to the separate nightly indexing stage")
     parser.add_argument("--bootstrap", action="store_true",
                         help="Bootstrap sync state from current HEAD (no re-index)")
     parser.add_argument("--bootstrap-embed", action="store_true",
@@ -1051,7 +1115,7 @@ def main():
         max_workers = args.workers if args.workers is not None else _default_workers()
         if max_workers > 1:
             print(f"Workers: {max_workers} (CPUs: {os.cpu_count()})")
-        sync_all(
+        failures = sync_all(
             clients=clients,
             force=args.force,
             repo_filter=args.repo,
@@ -1060,7 +1124,12 @@ def main():
             project_root=PROJECT_ROOT,
             fetch=args.fetch,
             max_workers=max_workers,
+            fetch_only=args.fetch_only,
+            skip_hti=args.skip_hti,
         )
+        if failures:
+            print(f"Sync reported {failures} error(s)", file=sys.stderr)
+            sys.exit(1)
 
 
 if __name__ == "__main__":

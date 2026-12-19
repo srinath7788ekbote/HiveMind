@@ -125,15 +125,25 @@ def _materialize_branch(repo_path: str, branch: str) -> str | None:
             ["git", "archive", "--format=tar", ref],
             cwd=repo_path, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )
-        with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
-            tar.extractall(tmp, filter="data")
+        with proc.stdout as stream:
+            with tarfile.open(fileobj=stream, mode="r|") as tar:
+                # HTI reads regular files, never links into a different checkout.
+                for member in tar:
+                    if member.isfile():
+                        tar.extract(member, tmp, filter="data")
+            # A tar reader stops at the end marker. Drain Git's final padding
+            # before waiting so the producer cannot block on a full Windows pipe.
+            while stream.read(65536):
+                pass
         if proc.wait(timeout=300) != 0:
             raise OSError(f"git archive {ref} failed")
         return tmp
-    except Exception:
+    except (OSError, tarfile.TarError, subprocess.SubprocessError) as exc:
+        print(f"HTI archive failed for {branch}: {type(exc).__name__}", file=sys.stderr)
         if proc is not None:
             try:
                 proc.kill()
+                proc.wait(timeout=10)
             except OSError:
                 pass
         shutil.rmtree(tmp, ignore_errors=True)
@@ -214,7 +224,10 @@ def index_client(
         #     Non-git directories keep the old walk-the-dir behavior. ---
         walk_root = repo_path
         temp_dir = None
-        if _is_git_repo(repo_path) and effective_branch != _get_current_branch(repo_path):
+        if repo_config.get("verified_snapshots"):
+            from ingest.snapshot import verified_root
+            walk_root = str(verified_root(repo_config, effective_branch))
+        elif _is_git_repo(repo_path) and effective_branch != _get_current_branch(repo_path):
             temp_dir = _materialize_branch(repo_path, effective_branch)
             if temp_dir is None:
                 print(f"  WARNING: cannot materialize branch '{effective_branch}' "
