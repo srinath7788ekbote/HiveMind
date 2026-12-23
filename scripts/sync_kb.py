@@ -755,7 +755,7 @@ def sync_client(
                 deltas[f"{name}_{branch}"] = (paths, token)
                 print(f"  {name}/{branch}: {len(paths)} Git changes vs {base}")
 
-        def _crawl_one(repo_name, repo_path, branch, changed_list, is_new):
+        def _crawl_one(repo_name, repo_path, branch, changed_list, expected_commit, is_new):
             """Crawl a single repo/branch. Returns (key, elapsed, error).
 
             New branches crawl chunks-only (embedded later via overlay populate);
@@ -781,7 +781,7 @@ def sync_client(
                 )
                 if result.get("skipped_branches"):
                     raise RuntimeError("branch not crawled; checkout unavailable")
-                if _git_head_commit(repo_path, branch) != new_commit:
+                if _git_head_commit(repo_path, branch) != expected_commit:
                     raise RuntimeError("branch moved during crawl; retry required")
                 elapsed_branch = time.time() - t0
                 return key, elapsed_branch, None
@@ -814,7 +814,7 @@ def sync_client(
                 key = f"{repo_name}/{branch}"
                 print(f"    Syncing {key}{' (new branch -> overlay)' if is_new else ''}...")
                 key, elapsed_branch, error = _crawl_one(
-                    repo_name, repo_path, branch, changed_list, is_new)
+                    repo_name, repo_path, branch, changed_list, new_commit, is_new)
                 if error:
                     print(f"    [X] Error re-indexing {key}: {error}")
                     errors += 1
@@ -829,7 +829,7 @@ def sync_client(
                 future_to_info = {}
                 for repo_name, repo_path, branch, changed_list, new_commit, is_new in sync_plan:
                     future = executor.submit(
-                        _crawl_one, repo_name, repo_path, branch, changed_list, is_new)
+                        _crawl_one, repo_name, repo_path, branch, changed_list, new_commit, is_new)
                     future_to_info[future] = (repo_name, branch, changed_list, new_commit, is_new)
 
                 for future in as_completed(future_to_info):

@@ -1,6 +1,7 @@
 """Synthetic checks for nightly stage boundaries; no checkout or model needed."""
 
 import json
+from threading import Barrier
 from unittest.mock import Mock
 
 import pytest
@@ -54,6 +55,36 @@ def test_prepare_failure_does_not_mark_indexed(job, tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "_git_fetch", lambda *_: False)
     assert job(fetch_only=True)["errors"] == 1
     assert not sync._state_path("example", tmp_path).exists()
+
+
+def test_parallel_workers_check_their_own_revision(job, tmp_path, monkeypatch):
+    from ingest import crawl_repos
+
+    config = tmp_path / "clients" / "example" / "repos.yaml"
+    data = json.loads(config.read_bytes())
+    heads = {"main": "base", "release": "tip", "moving": "before"}
+    data["repos"][0]["branches"] = list(heads)
+    config.write_text(json.dumps(data), encoding="utf-8")
+    vectors = tmp_path / "memory" / "example" / "vectors"
+    vectors.mkdir(parents=True)
+    for branch in heads:
+        (vectors / f"sample_{branch}.json").write_text("[]", encoding="utf-8")
+    barrier = Barrier(3, timeout=10)
+
+    def crawl(*, branches, **kwargs):
+        if branches == ["moving"]:
+            heads["moving"] = "after"
+        barrier.wait()
+        return {}
+
+    monkeypatch.setattr(sync, "_git_head_commit", lambda _, branch: heads[branch])
+    monkeypatch.setattr(crawl_repos, "crawl", crawl)
+    result = job(max_workers=3)
+    assert result["synced"] == 2 and result["errors"] == 1
+    state = sync._load_state("example", tmp_path)
+    assert {k: v["commit"] for k, v in state.items()} == {
+        "sample/main": "base", "sample/release": "tip",
+    }
 
 
 @pytest.mark.parametrize("paths", [[], ["changed.yaml"], None])
