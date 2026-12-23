@@ -49,7 +49,7 @@ try:
 except ImportError:
     CHROMADB_AVAILABLE = False
     print("⚠️  WARNING: ChromaDB not available. Using JSON fallback (slower).", file=sys.stderr)
-    print("   Fix: Use Python 3.12/3.13 and run: pip install chromadb", file=sys.stderr)
+    print("   Fix: Use Python 3.14 or earlier and run: pip install chromadb", file=sys.stderr)
     print(f"   Current Python: {sys.version}", file=sys.stderr)
 
 # ---------------------------------------------------------------------------

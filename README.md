@@ -139,7 +139,7 @@ HiveMind works with both GitHub Copilot Chat and Claude Agent in VS Code. Both h
 
 ### Prerequisites
 
-* **Python 3.12 or 3.13** — `py -3.12 --version` (NOT 3.14+; ChromaDB requires < 3.14)
+* **Python 3.14** — `py -3.14 --version` (NOT 3.15+; ChromaDB's `onnxruntime` dependency has no 3.15 build)
 * **Git** in PATH
 * **GitHub Copilot** (Enterprise or Individual with agent mode)
 * Your infrastructure repos cloned locally
@@ -305,7 +305,7 @@ HiveMind/
 
 | Target                         | Description                                                |
 | ------------------------------ | ---------------------------------------------------------- |
-| `make setup`                   | Create venv with Python 3.12 and install dependencies      |
+| `make setup`                   | Create venv with Python 3.14 and install dependencies      |
 | `make crawl-all`               | Full re-index of all clients (slow) + HTI                  |
 | `make crawl CLIENT=xxx`        | Index a single client + HTI                                |
 | `make sync`                    | Sync changed files — fast daily update (all clients) + HTI                       |
@@ -368,7 +368,7 @@ For the source-pinned 40-question ACME and 40-question ACME_AI benchmark with bl
 | New branch not found          | Run `make sync CLIENT=<client>`                                         |
 | MCP server not connecting     | Check `.vscode/mcp.json` path matches `hivemind_mcp/hivemind_server.py` |
 | `ModuleNotFoundError`         | Run `make setup` to install dependencies                                |
-| ChromaDB import error         | Use Python 3.12 or 3.13 (not 3.14+)                                     |
+| ChromaDB import error         | Use Python 3.14 (not 3.15+)                                             |
 | HTI not returning results     | Run `make hti-setup CLIENT=<client>`                                    |
 | First query slow (~2-5s)      | Normal — FlashRank model loads on first query, then cached              |
 
@@ -376,7 +376,7 @@ For the source-pinned 40-question ACME and 40-question ACME_AI benchmark with bl
 
 ## Requirements
 
-* **Python 3.12 or 3.13** (NOT 3.14+ — ChromaDB requires < 3.14)
+* **Python 3.14** (NOT 3.15+ — ChromaDB's `onnxruntime` dependency has no 3.15 build)
 * **Git** in PATH
 * **VS Code** with GitHub Copilot Chat
 

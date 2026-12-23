@@ -34,7 +34,7 @@ HiveMind uses a triple retrieval system: a 3-stage hybrid pipeline (ChromaDB vec
 ## Prerequisites
 
 * **VS Code** with GitHub Copilot extension (Enterprise or Individual with agent mode)
-* **Python 3.12 or 3.13** — `py -3.12 --version` (NOT 3.14+; ChromaDB requires < 3.14)
+* **Python 3.14** — `py -3.14 --version` (NOT 3.15+; ChromaDB's `onnxruntime` dependency has no 3.15 build)
 * **Git** in PATH
 * **make** (or run commands manually)
 * Your infrastructure repos cloned locally on disk
@@ -56,7 +56,7 @@ cd HiveMind
 make setup
 ```
 
-This creates a `.venv` with Python 3.12 and installs all requirements.
+This creates a `.venv` with Python 3.14 and installs all requirements.
 
 ### 3. Add your first client
 
@@ -790,7 +790,7 @@ Normal. The FlashRank cross-encoder model (~50MB) loads on first query and is th
 
 ### ChromaDB import error
 
-Use Python 3.12 or 3.13 — ChromaDB does not support Python 3.14+.
+Use Python 3.14 — ChromaDB's `onnxruntime` dependency does not support Python 3.15 yet.
 
 ***
 

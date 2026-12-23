@@ -81,7 +81,7 @@ help:
 
 # ── setup ─────────────────────────────────────────────────
 setup:
-	py -3.12 -m venv .venv
+	py -3.14 -m venv .venv
 	.venv\Scripts\pip install --upgrade pip
 	.venv\Scripts\pip install -r requirements.txt
 	@echo.
